@@ -1,0 +1,43 @@
+#pragma once
+
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+#include <freertos/task.h>
+
+#include "button_core.h"
+#include "app_events.h"
+
+namespace twatch::app {
+
+enum class ForegroundScreen : uint8_t {
+  Watchface = 0,
+  AppOrMenu = 1,
+  PowerMenu = 2,
+};
+
+class SystemTask {
+ public:
+  void start();
+  bool post(const SystemEvent& event, TickType_t timeout_ticks = 0);
+  bool post_from_isr(const SystemEvent& event, BaseType_t* higher_priority_task_woken);
+
+ private:
+  static void task_entry(void* context);
+  void enqueue_button_action(ButtonSource source, ButtonAction action, uint32_t tick);
+  void wake_to_watchface(const char* reason);
+  void sleep_from_watchface(const char* reason);
+  void return_to_watchface_from_foreground(const char* reason);
+  void enter_power_menu(const char* reason);
+  void handle_button_action(ButtonSource source, ButtonAction action);
+  void run();
+
+  QueueHandle_t queue_ = nullptr;
+  TaskHandle_t task_handle_ = nullptr;
+  SystemPowerState power_state_ = SystemPowerState::Running;
+  ForegroundScreen foreground_screen_ = ForegroundScreen::Watchface;
+  button_core_t pmu_button_ {};
+};
+
+SystemTask& system_task();
+
+}  // namespace twatch::app

@@ -1,0 +1,786 @@
+#include "app_display.h"
+
+#include <cstdint>
+
+#include <esp_heap_caps.h>
+#include <esp_log.h>
+#include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+#include <freertos/task.h>
+#include <lvgl.h>
+
+#include "app_events.h"
+#include "app_system_task.h"
+#include "bsp_lcd.h"
+#include "bsp_touch.h"
+
+namespace {
+
+using twatch::app::SystemEvent;
+using twatch::app::SystemMessage;
+using twatch::app::UiAction;
+using twatch::app::encode_ui_action;
+
+constexpr char kLogTag[] = "app_view";
+constexpr uint32_t kQueueDepth = 12;
+constexpr uint32_t kStackBytes = 7168;
+constexpr UBaseType_t kPriority = 4;
+constexpr uint32_t kTickPeriodMs = 2;
+constexpr uint32_t kTaskDelayMinMs = 1;
+constexpr uint32_t kTaskDelayMaxMs = 50;
+constexpr uint32_t kDrawBufferLines = 40;
+constexpr int16_t kEdgeSwipeStartMaxX = 24;
+constexpr int16_t kEdgeSwipeCommitDx = 56;
+constexpr int16_t kEdgeSwipeCancelDx = -18;
+constexpr int16_t kEdgeSwipeMaxDy = 120;
+constexpr int16_t kEdgeSwipeVisualMaxDx = 84;
+constexpr int16_t kEdgeSwipeVisualContentShift = 22;
+constexpr int16_t kEdgeSwipeVisualHintWidth = 28;
+constexpr int16_t kEdgeSwipeHintHeight = 172;
+constexpr int16_t kEdgeSwipeHintTopOffset = 34;
+constexpr uint16_t kTouchRawMax = 240;
+
+enum class DisplayMessage : uint8_t {
+  ShowWatchface,
+  ShowPowerMenu,
+  ScreenOff,
+  TouchInterrupt,
+};
+
+enum class ScreenKind : uint8_t {
+  Watchface = 0,
+  PowerMenu = 1,
+  ScreenOff = 2,
+};
+
+struct DisplayEvent {
+  DisplayMessage id;
+  const char* reason;
+  uint32_t value;
+};
+
+uint32_t clamp_delay_ms(uint32_t value) {
+  if (value < kTaskDelayMinMs) {
+    return kTaskDelayMinMs;
+  }
+  if (value > kTaskDelayMaxMs) {
+    return kTaskDelayMaxMs;
+  }
+  return value;
+}
+
+int16_t clamp_touch_coord(uint16_t value, uint16_t max_value) {
+  if (max_value == 0U) {
+    return 0;
+  }
+  if (value >= max_value) {
+    return static_cast<int16_t>(max_value - 1U);
+  }
+  return static_cast<int16_t>(value);
+}
+
+void map_touch_sample(const twatch::bsp::TouchSample& sample, lv_point_t* point) {
+  if (point == nullptr) {
+    return;
+  }
+
+  // Reference board library uses setRotation(2) and passes FT6X36 raw x/y through unchanged.
+  point->x = clamp_touch_coord(sample.x, kTouchRawMax);
+  point->y = clamp_touch_coord(sample.y, kTouchRawMax);
+}
+
+int16_t absolute_delta(int16_t value) {
+  return value >= 0 ? value : static_cast<int16_t>(-value);
+}
+
+class DisplayTask {
+ public:
+  bool start();
+  bool post(DisplayMessage message, const char* reason = nullptr, uint32_t value = 0);
+
+ private:
+  static void task_entry(void* context);
+  static void lvgl_tick_cb(void* context);
+  static void lvgl_flush_cb(lv_display_t* display, const lv_area_t* area, uint8_t* px_map);
+  static bool on_lcd_flush_done(void* user_ctx);
+  static void lvgl_touch_read_cb(lv_indev_t* indev, lv_indev_data_t* data);
+  static void power_menu_button_event_cb(lv_event_t* event);
+
+  bool init_runtime();
+  bool create_screens();
+  static void style_screen_black(lv_obj_t* screen);
+  void update_edge_swipe_visuals(int16_t dx);
+  void clear_edge_swipe_visuals();
+  lv_obj_t* create_power_menu_button(lv_obj_t* parent,
+                                     const char* text,
+                                     UiAction action,
+                                     uint32_t background_color);
+  bool post_ui_action(UiAction action);
+  bool is_edge_back_enabled() const;
+  void reset_edge_swipe();
+  bool try_handle_edge_swipe(const lv_point_t& point, bool pressed);
+  void read_touch(lv_indev_data_t* data);
+  void render_watchface(const char* reason);
+  void render_power_menu(const char* reason);
+  void render_screen_off(const char* reason);
+  void handle_event(const DisplayEvent& event);
+  void run();
+
+  QueueHandle_t queue_ = nullptr;
+  TaskHandle_t task_handle_ = nullptr;
+  TaskHandle_t startup_waiter_ = nullptr;
+  lv_display_t* display_ = nullptr;
+  lv_indev_t* touch_indev_ = nullptr;
+  lv_obj_t* watchface_screen_ = nullptr;
+  lv_obj_t* watchface_time_label_ = nullptr;
+  lv_obj_t* watchface_subtitle_label_ = nullptr;
+  lv_obj_t* watchface_hint_label_ = nullptr;
+  lv_obj_t* power_menu_screen_ = nullptr;
+  lv_obj_t* power_menu_content_ = nullptr;
+  lv_obj_t* power_menu_edge_hint_ = nullptr;
+  lv_obj_t* power_menu_label_ = nullptr;
+  lv_obj_t* power_menu_hint_label_ = nullptr;
+  esp_timer_handle_t tick_timer_ = nullptr;
+  void* draw_buffer_1_ = nullptr;
+  void* draw_buffer_2_ = nullptr;
+  size_t draw_buffer_size_ = 0;
+  bool ready_ = false;
+  bool touch_enabled_ = false;
+  bool touch_irq_pending_ = false;
+  bool touch_tracking_active_ = false;
+  ScreenKind current_screen_ = ScreenKind::Watchface;
+  bool edge_swipe_candidate_ = false;
+  bool edge_swipe_triggered_ = false;
+  bool edge_swipe_commit_ready_ = false;
+  lv_point_t edge_swipe_start_ {0, 0};
+  lv_point_t edge_swipe_last_point_ {0, 0};
+};
+
+DisplayTask& display_task() {
+  static DisplayTask instance;
+  return instance;
+}
+
+bool DisplayTask::start() {
+  if (queue_ == nullptr) {
+    queue_ = xQueueCreate(kQueueDepth, sizeof(DisplayEvent));
+    if (queue_ == nullptr) {
+      ESP_LOGE(kLogTag, "failed to create display queue");
+      return false;
+    }
+  }
+
+  if (task_handle_ != nullptr) {
+    return ready_;
+  }
+
+  startup_waiter_ = xTaskGetCurrentTaskHandle();
+  const BaseType_t result = xTaskCreate(&DisplayTask::task_entry,
+                                        "app_display",
+                                        kStackBytes,
+                                        this,
+                                        kPriority,
+                                        &task_handle_);
+  if (result != pdPASS) {
+    task_handle_ = nullptr;
+    startup_waiter_ = nullptr;
+    ESP_LOGE(kLogTag, "failed to create display task");
+    return false;
+  }
+
+  (void) ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
+  return ready_;
+}
+
+bool DisplayTask::post(DisplayMessage message, const char* reason, uint32_t value) {
+  if (queue_ == nullptr) {
+    return false;
+  }
+
+  const DisplayEvent event {
+      message,
+      reason,
+      value,
+  };
+  if (xQueueSend(queue_, &event, 0) != pdTRUE) {
+    ESP_LOGW(kLogTag, "drop display event: id=%u", static_cast<unsigned>(message));
+    return false;
+  }
+  return true;
+}
+
+void DisplayTask::task_entry(void* context) {
+  auto* self = static_cast<DisplayTask*>(context);
+  self->run();
+}
+
+void DisplayTask::lvgl_tick_cb(void*) {
+  lv_tick_inc(kTickPeriodMs);
+}
+
+void DisplayTask::lvgl_flush_cb(lv_display_t*, const lv_area_t* area, uint8_t* px_map) {
+  (void) twatch::bsp::lcd_draw_bitmap(area->x1,
+                                      area->y1,
+                                      area->x2 + 1,
+                                      area->y2 + 1,
+                                      px_map);
+}
+
+bool DisplayTask::on_lcd_flush_done(void* user_ctx) {
+  auto* display = static_cast<lv_display_t*>(user_ctx);
+  if (display == nullptr) {
+    return false;
+  }
+  lv_display_flush_ready(display);
+  return false;
+}
+
+void DisplayTask::lvgl_touch_read_cb(lv_indev_t* indev, lv_indev_data_t* data) {
+  auto* self = static_cast<DisplayTask*>(lv_indev_get_user_data(indev));
+  if (self == nullptr || data == nullptr) {
+    return;
+  }
+  self->read_touch(data);
+}
+
+void DisplayTask::power_menu_button_event_cb(lv_event_t* event) {
+  if (lv_event_get_code(event) != LV_EVENT_CLICKED) {
+    return;
+  }
+
+  auto* self = static_cast<DisplayTask*>(lv_event_get_user_data(event));
+  if (self == nullptr) {
+    return;
+  }
+
+  lv_obj_t* button = lv_event_get_target_obj(event);
+  if (button == nullptr) {
+    return;
+  }
+
+  const auto action = static_cast<UiAction>(
+      reinterpret_cast<uintptr_t>(lv_obj_get_user_data(button)));
+  if (!self->post_ui_action(action)) {
+    ESP_LOGW(kLogTag, "failed to post ui action: action=%u", static_cast<unsigned>(action));
+  }
+}
+
+bool DisplayTask::init_runtime() {
+  if (!twatch::bsp::lcd_init()) {
+    ESP_LOGE(kLogTag, "lcd init failed");
+    return false;
+  }
+
+  lv_init();
+
+  const auto& lcd = twatch::bsp::lcd_config();
+  draw_buffer_size_ = static_cast<size_t>(lcd.width) * kDrawBufferLines * sizeof(lv_color16_t);
+  draw_buffer_1_ = heap_caps_malloc(draw_buffer_size_, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+  draw_buffer_2_ = heap_caps_malloc(draw_buffer_size_, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+  if (draw_buffer_1_ == nullptr) {
+    ESP_LOGE(kLogTag, "failed to allocate primary LVGL draw buffer");
+    return false;
+  }
+  if (draw_buffer_2_ == nullptr) {
+    ESP_LOGW(kLogTag, "secondary LVGL draw buffer unavailable, fallback to single buffer");
+  }
+
+  display_ = lv_display_create(lcd.width, lcd.height);
+  if (display_ == nullptr) {
+    ESP_LOGE(kLogTag, "lv_display_create failed");
+    return false;
+  }
+
+  lv_display_set_color_format(display_, LV_COLOR_FORMAT_RGB565);
+  lv_display_set_buffers(display_,
+                         draw_buffer_1_,
+                         draw_buffer_2_,
+                         draw_buffer_size_,
+                         LV_DISPLAY_RENDER_MODE_PARTIAL);
+  lv_display_set_flush_cb(display_, &DisplayTask::lvgl_flush_cb);
+
+  if (!twatch::bsp::lcd_register_flush_done_callback(&DisplayTask::on_lcd_flush_done, display_)) {
+    ESP_LOGE(kLogTag, "failed to register LCD flush-done callback");
+    return false;
+  }
+
+  touch_indev_ = lv_indev_create();
+  if (touch_indev_ == nullptr) {
+    ESP_LOGE(kLogTag, "lv_indev_create failed");
+    return false;
+  }
+  lv_indev_set_type(touch_indev_, LV_INDEV_TYPE_POINTER);
+  lv_indev_set_display(touch_indev_, display_);
+  lv_indev_set_user_data(touch_indev_, this);
+  lv_indev_set_read_cb(touch_indev_, &DisplayTask::lvgl_touch_read_cb);
+
+  if (!create_screens()) {
+    ESP_LOGE(kLogTag, "failed to create LVGL screens");
+    return false;
+  }
+
+  esp_timer_create_args_t tick_args {};
+  tick_args.callback = &DisplayTask::lvgl_tick_cb;
+  tick_args.arg = this;
+  tick_args.dispatch_method = ESP_TIMER_TASK;
+  tick_args.name = "lvgl_tick";
+  tick_args.skip_unhandled_events = false;
+  if (esp_timer_create(&tick_args, &tick_timer_) != ESP_OK) {
+    ESP_LOGE(kLogTag, "esp_timer_create failed");
+    return false;
+  }
+  if (esp_timer_start_periodic(tick_timer_, kTickPeriodMs * 1000U) != ESP_OK) {
+    ESP_LOGE(kLogTag, "esp_timer_start_periodic failed");
+    return false;
+  }
+
+  render_watchface("display_init");
+  ESP_LOGI(kLogTag,
+           "display task ready: %ux%u buffer=%u bytes",
+           static_cast<unsigned>(lcd.width),
+           static_cast<unsigned>(lcd.height),
+           static_cast<unsigned>(draw_buffer_size_));
+  return true;
+}
+
+bool DisplayTask::create_screens() {
+  const auto& lcd = twatch::bsp::lcd_config();
+
+  watchface_screen_ = lv_obj_create(nullptr);
+  power_menu_screen_ = lv_obj_create(nullptr);
+  if (watchface_screen_ == nullptr || power_menu_screen_ == nullptr) {
+    return false;
+  }
+
+  style_screen_black(watchface_screen_);
+  style_screen_black(power_menu_screen_);
+  lv_obj_set_size(watchface_screen_, lcd.width, lcd.height);
+  lv_obj_set_size(power_menu_screen_, lcd.width, lcd.height);
+  lv_obj_remove_flag(watchface_screen_, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_remove_flag(power_menu_screen_, LV_OBJ_FLAG_SCROLLABLE);
+
+  lv_obj_t* watchface_card = lv_obj_create(watchface_screen_);
+  lv_obj_set_size(watchface_card, 204, 156);
+  lv_obj_center(watchface_card);
+  lv_obj_remove_flag(watchface_card, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_style_bg_color(watchface_card, lv_color_hex(0x111111), 0);
+  lv_obj_set_style_bg_opa(watchface_card, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_width(watchface_card, 1, 0);
+  lv_obj_set_style_border_color(watchface_card, lv_color_hex(0x2E2E2E), 0);
+  lv_obj_set_style_radius(watchface_card, 18, 0);
+  lv_obj_set_style_pad_all(watchface_card, 16, 0);
+
+  watchface_time_label_ = lv_label_create(watchface_card);
+  watchface_subtitle_label_ = lv_label_create(watchface_card);
+  watchface_hint_label_ = lv_label_create(watchface_screen_);
+  if (watchface_time_label_ == nullptr ||
+      watchface_subtitle_label_ == nullptr ||
+      watchface_hint_label_ == nullptr) {
+    return false;
+  }
+
+  lv_label_set_text(watchface_time_label_, "12:45");
+  lv_obj_set_style_text_font(watchface_time_label_, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_color(watchface_time_label_, lv_color_hex(0xF5F5F5), 0);
+  lv_obj_align(watchface_time_label_, LV_ALIGN_TOP_LEFT, 0, 0);
+
+  lv_label_set_text(watchface_subtitle_label_, "T-Watch S3 Plus");
+  lv_obj_set_style_text_font(watchface_subtitle_label_, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_color(watchface_subtitle_label_, lv_color_hex(0xB0B0B0), 0);
+  lv_obj_align_to(watchface_subtitle_label_, watchface_time_label_, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 10);
+
+  lv_label_set_text(watchface_hint_label_, "Long press side button for menu");
+  lv_obj_set_style_text_font(watchface_hint_label_, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_color(watchface_hint_label_, lv_color_hex(0x707070), 0);
+  lv_obj_align(watchface_hint_label_, LV_ALIGN_BOTTOM_MID, 0, -18);
+
+  power_menu_content_ = lv_obj_create(power_menu_screen_);
+  power_menu_edge_hint_ = lv_obj_create(power_menu_screen_);
+  if (power_menu_content_ == nullptr || power_menu_edge_hint_ == nullptr) {
+    return false;
+  }
+
+  lv_obj_set_size(power_menu_content_, lcd.width, lcd.height);
+  lv_obj_align(power_menu_content_, LV_ALIGN_TOP_LEFT, 0, 0);
+  lv_obj_remove_flag(power_menu_content_, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_style_bg_opa(power_menu_content_, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(power_menu_content_, 0, 0);
+  lv_obj_set_style_pad_all(power_menu_content_, 0, 0);
+
+  lv_obj_set_size(power_menu_edge_hint_, 0, kEdgeSwipeHintHeight);
+  lv_obj_align(power_menu_edge_hint_, LV_ALIGN_TOP_LEFT, 0, kEdgeSwipeHintTopOffset);
+  lv_obj_remove_flag(power_menu_edge_hint_, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_style_bg_color(power_menu_edge_hint_, lv_color_hex(0xD8E6FF), 0);
+  lv_obj_set_style_bg_opa(power_menu_edge_hint_, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(power_menu_edge_hint_, 0, 0);
+  lv_obj_set_style_radius(power_menu_edge_hint_, LV_RADIUS_CIRCLE, 0);
+  lv_obj_move_foreground(power_menu_edge_hint_);
+
+  power_menu_label_ = lv_label_create(power_menu_content_);
+  power_menu_hint_label_ = lv_label_create(power_menu_content_);
+  if (power_menu_label_ == nullptr || power_menu_hint_label_ == nullptr) {
+    return false;
+  }
+
+  lv_label_set_text(power_menu_label_, "Power Menu");
+  lv_obj_set_style_text_font(power_menu_label_, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_color(power_menu_label_, lv_color_hex(0xF5F5F5), 0);
+  lv_obj_align(power_menu_label_, LV_ALIGN_TOP_MID, 0, 28);
+
+  lv_label_set_text(power_menu_hint_label_, "Touch a button to continue");
+  lv_obj_set_style_text_font(power_menu_hint_label_, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_color(power_menu_hint_label_, lv_color_hex(0x8C8C8C), 0);
+  lv_obj_align_to(power_menu_hint_label_, power_menu_label_, LV_ALIGN_OUT_BOTTOM_MID, 0, 8);
+
+  lv_obj_t* button_column = lv_obj_create(power_menu_content_);
+  if (button_column == nullptr) {
+    return false;
+  }
+  lv_obj_set_size(button_column, 190, 126);
+  lv_obj_align(button_column, LV_ALIGN_CENTER, 0, 26);
+  lv_obj_remove_flag(button_column, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_flex_flow(button_column, LV_FLEX_FLOW_COLUMN);
+  lv_obj_set_style_bg_opa(button_column, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(button_column, 0, 0);
+  lv_obj_set_style_pad_all(button_column, 0, 0);
+  lv_obj_set_style_pad_gap(button_column, 10, 0);
+
+  if (create_power_menu_button(button_column, "Power Off", UiAction::PowerMenuPowerOff, 0x6F1D1B) == nullptr ||
+      create_power_menu_button(button_column, "Restart", UiAction::PowerMenuRestart, 0x5A401A) == nullptr ||
+      create_power_menu_button(button_column, "Cancel", UiAction::PowerMenuCancel, 0x1F3C5A) == nullptr) {
+    return false;
+  }
+
+  return true;
+}
+
+void DisplayTask::style_screen_black(lv_obj_t* screen) {
+  if (screen == nullptr) {
+    return;
+  }
+
+  lv_obj_remove_style_all(screen);
+  lv_obj_set_size(screen, LV_PCT(100), LV_PCT(100));
+  lv_obj_set_style_bg_color(screen, lv_color_hex(0x000000), 0);
+  lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_width(screen, 0, 0);
+  lv_obj_set_style_pad_all(screen, 0, 0);
+}
+
+void DisplayTask::update_edge_swipe_visuals(int16_t dx) {
+  if (power_menu_content_ == nullptr || power_menu_edge_hint_ == nullptr) {
+    return;
+  }
+
+  if (dx < 0) {
+    dx = 0;
+  }
+  if (dx > kEdgeSwipeVisualMaxDx) {
+    dx = kEdgeSwipeVisualMaxDx;
+  }
+
+  const int16_t content_shift =
+      static_cast<int16_t>((dx * kEdgeSwipeVisualContentShift) / kEdgeSwipeVisualMaxDx);
+  const int16_t hint_width =
+      static_cast<int16_t>((dx * kEdgeSwipeVisualHintWidth) / kEdgeSwipeVisualMaxDx);
+  const lv_opa_t hint_opa = static_cast<lv_opa_t>((dx * LV_OPA_60) / kEdgeSwipeVisualMaxDx);
+
+  lv_obj_set_style_translate_x(power_menu_content_, content_shift, 0);
+  lv_obj_set_width(power_menu_edge_hint_, hint_width);
+  lv_obj_set_style_bg_opa(power_menu_edge_hint_, hint_opa, 0);
+}
+
+void DisplayTask::clear_edge_swipe_visuals() {
+  if (power_menu_content_ == nullptr || power_menu_edge_hint_ == nullptr) {
+    return;
+  }
+
+  lv_obj_set_style_translate_x(power_menu_content_, 0, 0);
+  lv_obj_set_width(power_menu_edge_hint_, 0);
+  lv_obj_set_style_bg_opa(power_menu_edge_hint_, LV_OPA_TRANSP, 0);
+}
+
+lv_obj_t* DisplayTask::create_power_menu_button(lv_obj_t* parent,
+                                                const char* text,
+                                                UiAction action,
+                                                uint32_t background_color) {
+  lv_obj_t* button = lv_button_create(parent);
+  if (button == nullptr) {
+    return nullptr;
+  }
+
+  lv_obj_set_size(button, 190, 34);
+  lv_obj_remove_flag(button, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_style_bg_color(button, lv_color_hex(background_color), 0);
+  lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_width(button, 0, 0);
+  lv_obj_set_style_radius(button, 10, 0);
+  lv_obj_add_event_cb(button,
+                      &DisplayTask::power_menu_button_event_cb,
+                      LV_EVENT_CLICKED,
+                      this);
+  lv_obj_set_user_data(button, reinterpret_cast<void*>(static_cast<uintptr_t>(action)));
+
+  lv_obj_t* label = lv_label_create(button);
+  if (label == nullptr) {
+    return nullptr;
+  }
+  lv_label_set_text(label, text);
+  lv_obj_set_style_text_font(label, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_color(label, lv_color_hex(0xFFFFFF), 0);
+  lv_obj_center(label);
+  return button;
+}
+
+bool DisplayTask::post_ui_action(UiAction action) {
+  const SystemEvent event {
+      SystemMessage::UiActionRequested,
+      static_cast<uint32_t>(xTaskGetTickCount()),
+      encode_ui_action(action),
+  };
+  return twatch::app::system_task().post(event, pdMS_TO_TICKS(10));
+}
+
+bool DisplayTask::is_edge_back_enabled() const {
+  return current_screen_ == ScreenKind::PowerMenu;
+}
+
+void DisplayTask::reset_edge_swipe() {
+  edge_swipe_candidate_ = false;
+  edge_swipe_triggered_ = false;
+  edge_swipe_commit_ready_ = false;
+  edge_swipe_start_.x = 0;
+  edge_swipe_start_.y = 0;
+  edge_swipe_last_point_.x = 0;
+  edge_swipe_last_point_.y = 0;
+  clear_edge_swipe_visuals();
+}
+
+bool DisplayTask::try_handle_edge_swipe(const lv_point_t& point, bool pressed) {
+  if (!is_edge_back_enabled()) {
+    reset_edge_swipe();
+    return false;
+  }
+
+  if (!touch_tracking_active_) {
+    reset_edge_swipe();
+    if (pressed && point.x <= kEdgeSwipeStartMaxX) {
+      edge_swipe_candidate_ = true;
+      edge_swipe_start_ = point;
+      edge_swipe_last_point_ = point;
+    }
+  }
+
+  if (!pressed) {
+    const bool consumed = edge_swipe_candidate_ || edge_swipe_triggered_ || edge_swipe_commit_ready_;
+    const bool should_commit = edge_swipe_commit_ready_;
+    const lv_point_t start_point = edge_swipe_start_;
+    const lv_point_t last_point = edge_swipe_last_point_;
+    const int16_t dx = static_cast<int16_t>(last_point.x - edge_swipe_start_.x);
+    const int16_t dy = absolute_delta(static_cast<int16_t>(last_point.y - edge_swipe_start_.y));
+    reset_edge_swipe();
+
+    if (should_commit) {
+      if (!post_ui_action(UiAction::NavigateBack)) {
+        ESP_LOGW(kLogTag, "failed to post ui action: action=%u",
+                 static_cast<unsigned>(UiAction::NavigateBack));
+      } else {
+        ESP_LOGI(kLogTag,
+                 "edge swipe back commit: start=(%d,%d) end=(%d,%d) dx=%d dy=%d",
+                 start_point.x,
+                 start_point.y,
+                 last_point.x,
+                 last_point.y,
+                 dx,
+                 dy);
+      }
+    }
+
+    return consumed;
+  }
+
+  if (!edge_swipe_candidate_) {
+    return false;
+  }
+
+  edge_swipe_last_point_ = point;
+  const int16_t dx = static_cast<int16_t>(point.x - edge_swipe_start_.x);
+  const int16_t dy = absolute_delta(static_cast<int16_t>(point.y - edge_swipe_start_.y));
+
+  if (dx <= kEdgeSwipeCancelDx) {
+    reset_edge_swipe();
+    return true;
+  }
+
+  edge_swipe_commit_ready_ =
+      dx >= kEdgeSwipeCommitDx &&
+      dy <= kEdgeSwipeMaxDy &&
+      (dx * 2) >= dy;
+  edge_swipe_triggered_ = edge_swipe_commit_ready_;
+  update_edge_swipe_visuals(dx);
+
+  return true;
+}
+
+void DisplayTask::read_touch(lv_indev_data_t* data) {
+  if (data == nullptr) {
+    return;
+  }
+
+  if (!touch_enabled_ || !twatch::bsp::touch_is_ready()) {
+    data->state = LV_INDEV_STATE_RELEASED;
+    return;
+  }
+
+  const bool should_poll =
+      touch_irq_pending_ || touch_tracking_active_ || twatch::bsp::touch_irq_is_asserted();
+  if (!should_poll) {
+    data->state = LV_INDEV_STATE_RELEASED;
+    return;
+  }
+
+  twatch::bsp::TouchSample sample {};
+  if (!twatch::bsp::touch_read_sample(&sample)) {
+    data->state = LV_INDEV_STATE_RELEASED;
+    touch_tracking_active_ = false;
+    touch_irq_pending_ = false;
+    return;
+  }
+
+  if (sample.pressed) {
+    lv_point_t point {};
+    map_touch_sample(sample, &point);
+
+    if (try_handle_edge_swipe(point, true)) {
+      data->state = LV_INDEV_STATE_RELEASED;
+      touch_tracking_active_ = true;
+      touch_irq_pending_ = twatch::bsp::touch_irq_is_asserted();
+      return;
+    }
+
+    data->state = LV_INDEV_STATE_PRESSED;
+    data->point = point;
+    touch_tracking_active_ = true;
+    touch_irq_pending_ = twatch::bsp::touch_irq_is_asserted();
+  } else {
+    const lv_point_t last_point {0, 0};
+    if (try_handle_edge_swipe(last_point, false)) {
+      data->state = LV_INDEV_STATE_RELEASED;
+      touch_tracking_active_ = false;
+      touch_irq_pending_ = false;
+      return;
+    }
+    data->state = LV_INDEV_STATE_RELEASED;
+    touch_tracking_active_ = false;
+    touch_irq_pending_ = false;
+  }
+}
+
+void DisplayTask::render_watchface(const char* reason) {
+  touch_enabled_ = true;
+  current_screen_ = ScreenKind::Watchface;
+  reset_edge_swipe();
+  (void) twatch::bsp::lcd_fill_color(0x0000U);
+  if (watchface_screen_ != nullptr) {
+    lv_screen_load(watchface_screen_);
+    lv_obj_invalidate(watchface_screen_);
+    lv_refr_now(display_);
+  }
+  ESP_LOGI(kLogTag, "screen -> watchface, reason=%s", reason != nullptr ? reason : "none");
+}
+
+void DisplayTask::render_power_menu(const char* reason) {
+  touch_enabled_ = true;
+  current_screen_ = ScreenKind::PowerMenu;
+  reset_edge_swipe();
+  (void) twatch::bsp::lcd_fill_color(0x0000U);
+  if (power_menu_screen_ != nullptr) {
+    lv_screen_load(power_menu_screen_);
+    lv_obj_invalidate(power_menu_screen_);
+    lv_refr_now(display_);
+  }
+  ESP_LOGI(kLogTag, "screen -> power_menu, reason=%s", reason != nullptr ? reason : "none");
+}
+
+void DisplayTask::render_screen_off(const char* reason) {
+  touch_enabled_ = false;
+  current_screen_ = ScreenKind::ScreenOff;
+  touch_irq_pending_ = false;
+  touch_tracking_active_ = false;
+  reset_edge_swipe();
+  (void) twatch::bsp::lcd_fill_color(0x0000U);
+  if (watchface_screen_ != nullptr) {
+    lv_screen_load(watchface_screen_);
+    lv_obj_invalidate(watchface_screen_);
+    lv_refr_now(display_);
+  }
+  ESP_LOGI(kLogTag, "screen off, reason=%s", reason != nullptr ? reason : "none");
+}
+
+void DisplayTask::handle_event(const DisplayEvent& event) {
+  switch (event.id) {
+    case DisplayMessage::ShowWatchface:
+      render_watchface(event.reason);
+      break;
+    case DisplayMessage::ShowPowerMenu:
+      render_power_menu(event.reason);
+      break;
+    case DisplayMessage::ScreenOff:
+      render_screen_off(event.reason);
+      break;
+    case DisplayMessage::TouchInterrupt:
+      touch_irq_pending_ = event.value == 0;
+      break;
+  }
+}
+
+void DisplayTask::run() {
+  ready_ = init_runtime();
+  if (startup_waiter_ != nullptr) {
+    xTaskNotifyGive(startup_waiter_);
+    startup_waiter_ = nullptr;
+  }
+
+  if (!ready_) {
+    ESP_LOGE(kLogTag, "display task initialization failed");
+    vTaskDelete(nullptr);
+    return;
+  }
+
+  uint32_t wait_ms = kTaskDelayMaxMs;
+  while (true) {
+    DisplayEvent event {};
+    if (xQueueReceive(queue_, &event, pdMS_TO_TICKS(wait_ms)) == pdTRUE) {
+      handle_event(event);
+    }
+    wait_ms = clamp_delay_ms(lv_timer_handler());
+  }
+}
+
+}  // namespace
+
+namespace twatch::app {
+
+bool app_display_start() {
+  return display_task().start();
+}
+
+bool app_display_show_watchface(const char* reason) {
+  return display_task().post(DisplayMessage::ShowWatchface, reason);
+}
+
+bool app_display_show_power_menu(const char* reason) {
+  return display_task().post(DisplayMessage::ShowPowerMenu, reason);
+}
+
+bool app_display_note_sleep(const char* reason) {
+  return display_task().post(DisplayMessage::ScreenOff, reason);
+}
+
+bool app_display_notify_touch_interrupt(uint32_t tick, uint32_t level) {
+  (void) tick;
+  return display_task().post(DisplayMessage::TouchInterrupt, nullptr, level);
+}
+
+}  // namespace twatch::app
