@@ -63,3 +63,54 @@
 ### Next Steps
 
 - None - task complete
+
+
+## Session 2: PMU baseline and real power execution
+
+**Date**: 2026-04-20
+**Task**: PMU baseline and real power execution
+**Branch**: `master`
+
+### Summary
+
+(Add summary)
+
+### Main Changes
+
+| Area | Description |
+|------|-------------|
+| PMU baseline | Added AXP2101 PMU fact model, periodic sync, IRQ decoding, battery/VBUS/charging logging, and stable watchface power summary wiring. |
+| PMU bring-up | Disabled TS-pin measurement for T-Watch S3, added battery/VBUS voltage reads, and refined app-owned battery presence heuristics for USB hot-plug behavior. |
+| Power execution | Replaced power-menu placeholders with real `Restart` via `esp_restart()` and real `Power Off` via `bsp_pmu::pmu_shutdown()`. |
+| Hardware validation | Verified PMU fact updates on-device, verified restart path, verified PMU shutdown path, and confirmed long-press boot recovery after shutdown. |
+
+**Completed Tasks**:
+- `04-20-pmu-basic-state-management`
+- `04-20-power-off-restart-execution`
+
+**Key Files**:
+- `main/app/src/app_system_task.cpp`
+- `main/app/src/app_display.cpp`
+- `main/bsp/src/bsp_pmu.cpp`
+- `.trellis/spec/app/message-event-contracts.md`
+- `.trellis/spec/app/power-lifecycle.md`
+- `.trellis/spec/bsp/driver-boundaries.md`
+
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `5f6c24b` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
