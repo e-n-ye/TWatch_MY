@@ -114,3 +114,62 @@
 ### Next Steps
 
 - None - task complete
+
+
+## Session 3: RTC Read/Write Wiring And Manual Time-Set Validation
+
+**Date**: 2026-04-20
+**Task**: RTC Read/Write Wiring And Manual Time-Set Validation
+**Branch**: `master`
+
+### Summary
+
+(Add summary)
+
+### Main Changes
+
+## Summary
+
+Completed the RTC milestone for T-Watch S3 with both read-path wiring and manual write-path validation.
+
+| Area | Outcome |
+|------|---------|
+| BSP RTC | Added PCF8563 init/read/write support through the existing I2C gatekeeper |
+| SystemTask | Added 1Hz RTC polling, app-owned RTC cache, display summary publishing, and RTC set request handling |
+| DisplayTask | Added watchface time updates and a minimal Settings screen for manual time editing |
+| Validation | Human verified save -> write -> readback -> watchface refresh flow on device |
+
+## Human-Tested Results
+
+- RTC periodic refresh was confirmed on serial logs and on the watchface.
+- Manual set flow was confirmed end to end.
+- Representative successful log sequence:
+  - `rtc set requested: reason=rtc_set_requested value=2026-04-20 22:53`
+  - `bsp_rtc: rtc write: 2026-04-20 22:53:00 weekday=1`
+  - `app_system: rtc set applied: reason=rtc_set_requested value=2026-04-20 22:53:00`
+  - `return to watchface: reason=rtc_set_requested`
+
+## Follow-up Notes
+
+- The time-set page still needs stronger visual feedback for the currently selected field.
+- The edited date/time content is too crowded by the control buttons and should be laid out more clearly in the next session.
+- Parent task `next-bsp-hardware-driver-milestone` remains active for the next hardware-driver wave.
+
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `d977f93` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete

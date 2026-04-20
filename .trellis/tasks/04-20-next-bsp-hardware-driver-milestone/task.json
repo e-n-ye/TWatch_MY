@@ -45,10 +45,7 @@
   "commit": null,
   "pr_url": null,
   "subtasks": [],
-  "children": [
-    "04-20-rtc-pcf8563-minimal-app-wiring",
-    "04-20-rtc-manual-time-set-settings-entry"
-  ],
+  "children": [],
   "parent": null,
   "relatedFiles": [],
   "notes": "",
