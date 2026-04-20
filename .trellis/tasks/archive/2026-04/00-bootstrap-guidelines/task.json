@@ -1,0 +1,38 @@
+{
+  "id": "00-bootstrap-guidelines",
+  "name": "Bootstrap Guidelines",
+  "description": "Fill in project development guidelines for AI agents",
+  "status": "completed",
+  "dev_type": "docs",
+  "priority": "P1",
+  "creator": "en",
+  "assignee": "en",
+  "createdAt": "2026-04-19",
+  "completedAt": "2026-04-20",
+  "commit": "7e96c50,e3c1d6c",
+  "subtasks": [
+    {
+      "name": "Define firmware architecture baseline and layer boundaries",
+      "status": "completed"
+    },
+    {
+      "name": "Create firmware-specific Trellis spec tree and indexes",
+      "status": "completed"
+    },
+    {
+      "name": "Seed initial app and BSP guidance from implemented bring-up",
+      "status": "completed"
+    }
+  ],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [
+    ".trellis/spec/index.md",
+    ".trellis/spec/shared/",
+    ".trellis/spec/app/",
+    ".trellis/spec/bsp/",
+    ".trellis/spec/tests/"
+  ],
+  "notes": "Task was created from the generic Trellis bootstrap template, but completed as a firmware-specific architecture/spec bootstrap for the ESP32-S3 T-Watch project.",
+  "meta": {}
+}
