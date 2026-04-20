@@ -1,11 +1,14 @@
 #include "app_system_task.h"
 
+#include <cstdio>
+
 #include <esp_system.h>
 #include <esp_log.h>
 
 #include "app_display.h"
 #include "bsp_board.h"
 #include "bsp_pmu.h"
+#include "calendar_utils.h"
 
 namespace {
 
@@ -14,6 +17,7 @@ constexpr uint32_t kQueueDepth = 8;
 constexpr uint32_t kStackBytes = 4096;
 constexpr UBaseType_t kPriority = 5;
 constexpr TickType_t kPmuPollIntervalTicks = pdMS_TO_TICKS(1000);
+constexpr TickType_t kRtcPollIntervalTicks = pdMS_TO_TICKS(1000);
 constexpr uint32_t kPmuDebugPollModulo = 5;
 constexpr uint16_t kBatteryAbsentMvThreshold = 1000;
 constexpr TickType_t kPowerActionFlushDelayTicks = pdMS_TO_TICKS(80);
@@ -50,6 +54,8 @@ const char* foreground_screen_name(twatch::app::ForegroundScreen screen) {
       return "app_or_menu";
     case twatch::app::ForegroundScreen::PowerMenu:
       return "power_menu";
+    case twatch::app::ForegroundScreen::Settings:
+      return "settings";
     default:
       return "unknown";
   }
@@ -113,6 +119,29 @@ bool display_power_summary_equal(const twatch::app::DisplayPowerSummary& lhs,
          lhs.battery_percent == rhs.battery_percent;
 }
 
+bool rtc_time_equal(const twatch::bsp::RtcDateTime& lhs,
+                    const twatch::bsp::RtcDateTime& rhs) {
+  return lhs.clock_integrity_valid == rhs.clock_integrity_valid &&
+         lhs.year == rhs.year &&
+         lhs.month == rhs.month &&
+         lhs.day == rhs.day &&
+         lhs.weekday == rhs.weekday &&
+         lhs.hour == rhs.hour &&
+         lhs.minute == rhs.minute &&
+         lhs.second == rhs.second;
+}
+
+bool display_time_summary_equal(const twatch::app::DisplayTimeSummary& lhs,
+                                const twatch::app::DisplayTimeSummary& rhs) {
+  return lhs.valid == rhs.valid &&
+         lhs.year == rhs.year &&
+         lhs.month == rhs.month &&
+         lhs.day == rhs.day &&
+         lhs.hour == rhs.hour &&
+         lhs.minute == rhs.minute &&
+         lhs.second == rhs.second;
+}
+
 const char* ui_action_name(twatch::app::UiAction action) {
   switch (action) {
     case twatch::app::UiAction::NavigateBack:
@@ -123,9 +152,50 @@ const char* ui_action_name(twatch::app::UiAction action) {
       return "power_menu_restart";
     case twatch::app::UiAction::PowerMenuPowerOff:
       return "power_menu_power_off";
+    case twatch::app::UiAction::OpenSettings:
+      return "open_settings";
     default:
       return "none";
   }
+}
+
+bool decode_rtc_set_request(uint32_t value, twatch::bsp::RtcDateTime* date_time) {
+  if (date_time == nullptr) {
+    return false;
+  }
+
+  const uint16_t year = twatch::app::decode_rtc_set_request_year(value);
+  const uint8_t month = twatch::app::decode_rtc_set_request_month(value);
+  const uint8_t day = twatch::app::decode_rtc_set_request_day(value);
+  const uint8_t hour = twatch::app::decode_rtc_set_request_hour(value);
+  const uint8_t minute = twatch::app::decode_rtc_set_request_minute(value);
+
+  if (year < twatch::app::kRtcSetYearBase || year > twatch::app::kRtcSetYearMax ||
+      !twatch::utils::is_valid_date(year, month, day) || hour > 23U || minute > 59U) {
+    return false;
+  }
+
+  date_time->clock_integrity_valid = true;
+  date_time->year = year;
+  date_time->month = month;
+  date_time->day = day;
+  date_time->weekday = twatch::utils::weekday_from_date(year, month, day);
+  date_time->hour = hour;
+  date_time->minute = minute;
+  date_time->second = 0U;
+  return true;
+}
+
+bool rtc_set_verify_match(const twatch::bsp::RtcDateTime& expected,
+                          const twatch::bsp::RtcDateTime& actual) {
+  return actual.clock_integrity_valid &&
+         actual.year == expected.year &&
+         actual.month == expected.month &&
+         actual.day == expected.day &&
+         actual.weekday == expected.weekday &&
+         actual.hour == expected.hour &&
+         actual.minute == expected.minute &&
+         actual.second <= 1U;
 }
 
 }  // namespace
@@ -148,6 +218,14 @@ void SystemTask::start() {
 
   button_core_init(&pmu_button_);
 
+  if (rtc_poll_timer_ == nullptr) {
+    rtc_poll_timer_ =
+        xTimerCreate("rtc_poll", kRtcPollIntervalTicks, pdTRUE, this, &SystemTask::rtc_poll_timer_cb);
+    if (rtc_poll_timer_ == nullptr) {
+      ESP_LOGE(kLogTag, "failed to create rtc poll timer");
+    }
+  }
+
   if (task_handle_ == nullptr) {
     const BaseType_t result = xTaskCreate(&SystemTask::task_entry,
                                           "app_system",
@@ -159,6 +237,22 @@ void SystemTask::start() {
       task_handle_ = nullptr;
       ESP_LOGE(kLogTag, "failed to create system task");
     }
+  }
+}
+
+void SystemTask::rtc_poll_timer_cb(TimerHandle_t timer) {
+  auto* self = static_cast<SystemTask*>(pvTimerGetTimerID(timer));
+  if (self == nullptr) {
+    return;
+  }
+
+  const SystemEvent event {
+      SystemMessage::RtcPollRequested,
+      static_cast<uint32_t>(xTaskGetTickCount()),
+      0,
+  };
+  if (!self->post(event, 0)) {
+    ESP_LOGW(kLogTag, "failed to enqueue rtc poll request");
   }
 }
 
@@ -326,6 +420,85 @@ void SystemTask::refresh_pmu_power_status(const char* reason, bool log_unchanged
            static_cast<int>(pmu_status_.battery_percent));
 }
 
+bool SystemTask::start_rtc_poll_timer() {
+  if (rtc_poll_timer_ == nullptr) {
+    return false;
+  }
+  if (xTimerIsTimerActive(rtc_poll_timer_) != pdFALSE) {
+    return true;
+  }
+  if (xTimerStart(rtc_poll_timer_, pdMS_TO_TICKS(10)) != pdPASS) {
+    ESP_LOGW(kLogTag, "failed to start rtc poll timer");
+    return false;
+  }
+  return true;
+}
+
+void SystemTask::publish_rtc_display_summary(const char* reason) {
+  const DisplayTimeSummary summary {
+      rtc_time_valid_ && rtc_time_.clock_integrity_valid,
+      static_cast<uint16_t>(rtc_time_valid_ ? rtc_time_.year : 0U),
+      static_cast<uint8_t>(rtc_time_valid_ ? rtc_time_.month : 0U),
+      static_cast<uint8_t>(rtc_time_valid_ ? rtc_time_.day : 0U),
+      static_cast<uint8_t>(rtc_time_valid_ ? rtc_time_.hour : 0U),
+      static_cast<uint8_t>(rtc_time_valid_ ? rtc_time_.minute : 0U),
+      static_cast<uint8_t>(rtc_time_valid_ ? rtc_time_.second : 0U),
+  };
+  if (display_time_summary_valid_ &&
+      display_time_summary_equal(last_display_time_summary_, summary)) {
+    return;
+  }
+
+  last_display_time_summary_ = summary;
+  display_time_summary_valid_ = true;
+  if (!app_display_update_time_summary(summary, reason)) {
+    ESP_LOGW(kLogTag, "failed to publish time summary to display: reason=%s", reason);
+  }
+}
+
+void SystemTask::refresh_rtc_time(const char* reason) {
+  if (!bsp::rtc_is_ready()) {
+    const bool changed = rtc_time_valid_;
+    rtc_time_valid_ = false;
+    publish_rtc_display_summary(reason);
+    if (changed) {
+      ESP_LOGW(kLogTag, "rtc unavailable: reason=%s", reason);
+    }
+    return;
+  }
+
+  bsp::RtcDateTime next_time {};
+  if (!bsp::rtc_read_time(&next_time)) {
+    ESP_LOGW(kLogTag, "failed to refresh rtc time: reason=%s", reason);
+    return;
+  }
+
+  const bool changed = !rtc_time_valid_ || !rtc_time_equal(rtc_time_, next_time);
+  rtc_time_ = next_time;
+  rtc_time_valid_ = true;
+  publish_rtc_display_summary(reason);
+
+  if (!changed) {
+    return;
+  }
+
+  char time_buffer[32] = {};
+  std::snprintf(time_buffer,
+                sizeof(time_buffer),
+                "%04u-%02u-%02u %02u:%02u:%02u",
+                static_cast<unsigned>(rtc_time_.year),
+                static_cast<unsigned>(rtc_time_.month),
+                static_cast<unsigned>(rtc_time_.day),
+                static_cast<unsigned>(rtc_time_.hour),
+                static_cast<unsigned>(rtc_time_.minute),
+                static_cast<unsigned>(rtc_time_.second));
+  ESP_LOGI(kLogTag,
+           "rtc time updated: reason=%s valid=%u value=%s",
+           reason,
+           static_cast<unsigned>(rtc_time_.clock_integrity_valid),
+           time_buffer);
+}
+
 void SystemTask::wake_to_watchface(const char* reason) {
   set_power_state(SystemPowerState::Waking, reason);
   foreground_screen_ = ForegroundScreen::Watchface;
@@ -369,6 +542,21 @@ void SystemTask::enter_power_menu(const char* reason) {
   ESP_LOGI(kLogTag, "enter power menu: reason=%s", reason);
 }
 
+void SystemTask::enter_settings(const char* reason) {
+  if (power_state_ == SystemPowerState::Sleeping) {
+    ESP_LOGI(kLogTag, "ignore settings while sleeping: reason=%s", reason);
+    return;
+  }
+
+  foreground_screen_ = ForegroundScreen::Settings;
+  if (!bsp::board_backlight_is_enabled()) {
+    bsp::board_backlight_set(true);
+  }
+  set_power_state(SystemPowerState::Running, reason);
+  app_display_show_settings(reason);
+  ESP_LOGI(kLogTag, "enter settings: reason=%s", reason);
+}
+
 void SystemTask::execute_restart_action(const char* reason) {
   ESP_LOGI(kLogTag, "execute restart: reason=%s", reason);
   foreground_screen_ = ForegroundScreen::Watchface;
@@ -397,6 +585,56 @@ void SystemTask::execute_power_off_action(const char* reason) {
   set_power_state(SystemPowerState::Running, "power_off_failed");
   bsp::board_backlight_set(true);
   app_display_show_power_menu("power_off_failed");
+}
+
+void SystemTask::execute_rtc_set_request(uint32_t value, const char* reason) {
+  bsp::RtcDateTime requested_time {};
+  if (!decode_rtc_set_request(value, &requested_time)) {
+    ESP_LOGW(kLogTag, "reject rtc set request: reason=%s raw=0x%08lx",
+             reason,
+             static_cast<unsigned long>(value));
+    app_display_notify_rtc_set_failed("rtc_invalid");
+    return;
+  }
+
+  ESP_LOGI(kLogTag,
+           "rtc set requested: reason=%s value=%04u-%02u-%02u %02u:%02u",
+           reason,
+           static_cast<unsigned>(requested_time.year),
+           static_cast<unsigned>(requested_time.month),
+           static_cast<unsigned>(requested_time.day),
+           static_cast<unsigned>(requested_time.hour),
+           static_cast<unsigned>(requested_time.minute));
+
+  if (!bsp::rtc_write_time(requested_time)) {
+    ESP_LOGW(kLogTag, "rtc write failed: reason=%s", reason);
+    app_display_notify_rtc_set_failed("rtc_write_failed");
+    return;
+  }
+
+  bsp::RtcDateTime verified_time {};
+  if (!bsp::rtc_read_time(&verified_time) || !rtc_set_verify_match(requested_time, verified_time)) {
+    ESP_LOGW(kLogTag, "rtc verify failed: reason=%s", reason);
+    app_display_notify_rtc_set_failed("rtc_verify_failed");
+    return;
+  }
+
+  rtc_time_ = verified_time;
+  rtc_time_valid_ = true;
+  publish_rtc_display_summary(reason);
+  ESP_LOGI(kLogTag,
+           "rtc set applied: reason=%s value=%04u-%02u-%02u %02u:%02u:%02u",
+           reason,
+           static_cast<unsigned>(verified_time.year),
+           static_cast<unsigned>(verified_time.month),
+           static_cast<unsigned>(verified_time.day),
+           static_cast<unsigned>(verified_time.hour),
+           static_cast<unsigned>(verified_time.minute),
+           static_cast<unsigned>(verified_time.second));
+
+  if (foreground_screen_ == ForegroundScreen::Settings) {
+    return_to_watchface_from_foreground(reason);
+  }
 }
 
 void SystemTask::handle_button_action(ButtonSource source, ButtonAction action) {
@@ -443,8 +681,16 @@ void SystemTask::run() {
         bsp::board_backlight_set(true);
         app_display_show_watchface("boot_complete");
         refresh_pmu_power_status("boot_complete");
+        start_rtc_poll_timer();
+        refresh_rtc_time("boot_complete");
         log_pmu_debug_snapshot("boot_complete");
         ESP_LOGI(kLogTag, "boot complete");
+        break;
+      case SystemMessage::RtcPollRequested:
+        refresh_rtc_time("rtc_periodic_poll");
+        break;
+      case SystemMessage::RtcSetRequested:
+        execute_rtc_set_request(event.value, "rtc_set_requested");
         break;
       case SystemMessage::WakeRequest:
         set_power_state(SystemPowerState::Waking, "wake_request");
@@ -555,6 +801,9 @@ void SystemTask::run() {
             } else {
               ESP_LOGI(kLogTag, "ignore navigate back on watchface");
             }
+            break;
+          case UiAction::OpenSettings:
+            enter_settings("ui_open_settings");
             break;
           case UiAction::PowerMenuCancel:
             return_to_watchface_from_foreground("power_menu_cancel");

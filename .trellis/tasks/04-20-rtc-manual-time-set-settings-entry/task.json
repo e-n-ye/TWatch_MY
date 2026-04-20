@@ -1,0 +1,53 @@
+{
+  "id": "rtc-manual-time-set-settings-entry",
+  "name": "rtc-manual-time-set-settings-entry",
+  "title": "RTC manual time set settings entry",
+  "description": "Add RTC write path plus a minimal settings screen for manual time calibration through SystemTask-owned events.",
+  "status": "planning",
+  "dev_type": "feature",
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "en",
+  "assignee": "en",
+  "createdAt": "2026-04-20",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "master",
+  "worktree_path": null,
+  "current_phase": 0,
+  "next_action": [
+    {
+      "phase": 1,
+      "action": "brainstorm"
+    },
+    {
+      "phase": 2,
+      "action": "research"
+    },
+    {
+      "phase": 3,
+      "action": "implement"
+    },
+    {
+      "phase": 4,
+      "action": "check"
+    },
+    {
+      "phase": 5,
+      "action": "update-spec"
+    },
+    {
+      "phase": 6,
+      "action": "record-session"
+    }
+  ],
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "04-20-next-bsp-hardware-driver-milestone",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}

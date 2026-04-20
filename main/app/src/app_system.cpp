@@ -11,6 +11,7 @@
 #include "bsp_bus_i2c.h"
 #include "bsp_isr.h"
 #include "bsp_pmu.h"
+#include "bsp_rtc.h"
 #include "bsp_touch.h"
 
 namespace {
@@ -75,6 +76,11 @@ void app_system_start() {
   const auto pmu_status = bsp::pmu_init();
   if (pmu_status != bsp::PmuInitStatus::Ok) {
     ESP_LOGE(kLogTag, "pmu init failed: status=%u", static_cast<unsigned>(pmu_status));
+  }
+
+  const auto rtc_status = bsp::rtc_init();
+  if (rtc_status != bsp::RtcInitStatus::Ok) {
+    ESP_LOGE(kLogTag, "rtc init failed: status=%u", static_cast<unsigned>(rtc_status));
   }
 
   if (!bsp::touch_init()) {

@@ -8,6 +8,7 @@ set(main_srcs
     "bsp/src/bsp_isr.cpp"
     "bsp/src/bsp_lcd.cpp"
     "bsp/src/bsp_pmu.cpp"
+    "bsp/src/bsp_rtc.cpp"
     "bsp/src/bsp_touch.cpp"
     "utils/src/button_core.c"
 )

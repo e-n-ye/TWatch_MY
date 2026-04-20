@@ -15,6 +15,7 @@
 #include "app_system_task.h"
 #include "bsp_lcd.h"
 #include "bsp_touch.h"
+#include "calendar_utils.h"
 
 namespace {
 
@@ -45,15 +46,46 @@ constexpr uint16_t kTouchRawMax = 240;
 enum class DisplayMessage : uint8_t {
   ShowWatchface,
   ShowPowerMenu,
+  ShowSettings,
   ScreenOff,
   TouchInterrupt,
   UpdatePowerSummary,
+  UpdateTimeSummary,
+  RtcSetFailed,
 };
 
 enum class ScreenKind : uint8_t {
   Watchface = 0,
   PowerMenu = 1,
-  ScreenOff = 2,
+  Settings = 2,
+  ScreenOff = 3,
+};
+
+enum class SettingsControlAction : uint8_t {
+  PreviousField = 0,
+  NextField = 1,
+  DecrementField = 2,
+  IncrementField = 3,
+  Save = 4,
+  Cancel = 5,
+};
+
+enum class EditableTimeField : uint8_t {
+  Year = 0,
+  Month = 1,
+  Day = 2,
+  Hour = 3,
+  Minute = 4,
+};
+
+struct EditableTimeState {
+  uint16_t year;
+  uint8_t month;
+  uint8_t day;
+  uint8_t hour;
+  uint8_t minute;
+  EditableTimeField field;
+  bool initialized;
 };
 
 struct DisplayEvent {
@@ -61,7 +93,59 @@ struct DisplayEvent {
   const char* reason;
   uint32_t value;
   twatch::app::DisplayPowerSummary power_summary;
+  twatch::app::DisplayTimeSummary time_summary;
 };
+
+const char* editable_time_field_name(EditableTimeField field) {
+  switch (field) {
+    case EditableTimeField::Year:
+      return "Year";
+    case EditableTimeField::Month:
+      return "Month";
+    case EditableTimeField::Day:
+      return "Day";
+    case EditableTimeField::Hour:
+      return "Hour";
+    case EditableTimeField::Minute:
+      return "Minute";
+    default:
+      return "Unknown";
+  }
+}
+
+EditableTimeField previous_editable_field(EditableTimeField field) {
+  switch (field) {
+    case EditableTimeField::Year:
+      return EditableTimeField::Minute;
+    case EditableTimeField::Month:
+      return EditableTimeField::Year;
+    case EditableTimeField::Day:
+      return EditableTimeField::Month;
+    case EditableTimeField::Hour:
+      return EditableTimeField::Day;
+    case EditableTimeField::Minute:
+      return EditableTimeField::Hour;
+    default:
+      return EditableTimeField::Year;
+  }
+}
+
+EditableTimeField next_editable_field(EditableTimeField field) {
+  switch (field) {
+    case EditableTimeField::Year:
+      return EditableTimeField::Month;
+    case EditableTimeField::Month:
+      return EditableTimeField::Day;
+    case EditableTimeField::Day:
+      return EditableTimeField::Hour;
+    case EditableTimeField::Hour:
+      return EditableTimeField::Minute;
+    case EditableTimeField::Minute:
+      return EditableTimeField::Year;
+    default:
+      return EditableTimeField::Year;
+  }
+}
 
 uint32_t clamp_delay_ms(uint32_t value) {
   if (value < kTaskDelayMinMs) {
@@ -110,6 +194,7 @@ class DisplayTask {
   static bool on_lcd_flush_done(void* user_ctx);
   static void lvgl_touch_read_cb(lv_indev_t* indev, lv_indev_data_t* data);
   static void power_menu_button_event_cb(lv_event_t* event);
+  static void settings_button_event_cb(lv_event_t* event);
 
   bool init_runtime();
   bool create_screens();
@@ -121,13 +206,21 @@ class DisplayTask {
                                      UiAction action,
                                      uint32_t background_color);
   bool post_ui_action(UiAction action);
+  bool post_rtc_set_request();
   bool is_edge_back_enabled() const;
   void reset_edge_swipe();
   bool try_handle_edge_swipe(const lv_point_t& point, bool pressed);
   void read_touch(lv_indev_data_t* data);
+  void initialize_settings_time_from_summary();
+  void normalize_settings_time();
+  void adjust_settings_field(int delta);
+  void update_settings_labels();
+  void handle_settings_action(SettingsControlAction action);
+  void update_watchface_time_labels();
   void update_watchface_power_labels();
   void render_watchface(const char* reason);
   void render_power_menu(const char* reason);
+  void render_settings(const char* reason);
   void render_screen_off(const char* reason);
   void handle_event(const DisplayEvent& event);
   void run();
@@ -142,11 +235,16 @@ class DisplayTask {
   lv_obj_t* watchface_subtitle_label_ = nullptr;
   lv_obj_t* watchface_power_label_ = nullptr;
   lv_obj_t* watchface_hint_label_ = nullptr;
+  lv_obj_t* watchface_settings_button_ = nullptr;
   lv_obj_t* power_menu_screen_ = nullptr;
   lv_obj_t* power_menu_content_ = nullptr;
   lv_obj_t* power_menu_edge_hint_ = nullptr;
   lv_obj_t* power_menu_label_ = nullptr;
   lv_obj_t* power_menu_hint_label_ = nullptr;
+  lv_obj_t* settings_screen_ = nullptr;
+  lv_obj_t* settings_value_label_ = nullptr;
+  lv_obj_t* settings_field_label_ = nullptr;
+  lv_obj_t* settings_status_label_ = nullptr;
   esp_timer_handle_t tick_timer_ = nullptr;
   void* draw_buffer_1_ = nullptr;
   void* draw_buffer_2_ = nullptr;
@@ -157,6 +255,9 @@ class DisplayTask {
   bool touch_tracking_active_ = false;
   bool power_summary_valid_ = false;
   twatch::app::DisplayPowerSummary power_summary_ {};
+  bool time_summary_valid_ = false;
+  twatch::app::DisplayTimeSummary time_summary_ {};
+  EditableTimeState settings_time_ {2026U, 1U, 1U, 0U, 0U, EditableTimeField::Year, false};
   ScreenKind current_screen_ = ScreenKind::Watchface;
   bool edge_swipe_candidate_ = false;
   bool edge_swipe_triggered_ = false;
@@ -206,6 +307,7 @@ bool DisplayTask::post(DisplayMessage message, const char* reason, uint32_t valu
       message,
       reason,
       value,
+      {},
       {},
   };
   return post(event);
@@ -277,6 +379,26 @@ void DisplayTask::power_menu_button_event_cb(lv_event_t* event) {
   if (!self->post_ui_action(action)) {
     ESP_LOGW(kLogTag, "failed to post ui action: action=%u", static_cast<unsigned>(action));
   }
+}
+
+void DisplayTask::settings_button_event_cb(lv_event_t* event) {
+  if (lv_event_get_code(event) != LV_EVENT_CLICKED) {
+    return;
+  }
+
+  auto* self = static_cast<DisplayTask*>(lv_event_get_user_data(event));
+  if (self == nullptr) {
+    return;
+  }
+
+  lv_obj_t* button = lv_event_get_target_obj(event);
+  if (button == nullptr) {
+    return;
+  }
+
+  const auto action = static_cast<SettingsControlAction>(
+      reinterpret_cast<uintptr_t>(lv_obj_get_user_data(button)));
+  self->handle_settings_action(action);
 }
 
 bool DisplayTask::init_runtime() {
@@ -387,20 +509,22 @@ bool DisplayTask::create_screens() {
   watchface_time_label_ = lv_label_create(watchface_card);
   watchface_subtitle_label_ = lv_label_create(watchface_card);
   watchface_power_label_ = lv_label_create(watchface_card);
+  watchface_settings_button_ = lv_button_create(watchface_card);
   watchface_hint_label_ = lv_label_create(watchface_screen_);
   if (watchface_time_label_ == nullptr ||
       watchface_subtitle_label_ == nullptr ||
       watchface_power_label_ == nullptr ||
+      watchface_settings_button_ == nullptr ||
       watchface_hint_label_ == nullptr) {
     return false;
   }
 
-  lv_label_set_text(watchface_time_label_, "12:45");
+  lv_label_set_text(watchface_time_label_, "--:--:--");
   lv_obj_set_style_text_font(watchface_time_label_, &lv_font_montserrat_14, 0);
   lv_obj_set_style_text_color(watchface_time_label_, lv_color_hex(0xF5F5F5), 0);
   lv_obj_align(watchface_time_label_, LV_ALIGN_TOP_LEFT, 0, 0);
 
-  lv_label_set_text(watchface_subtitle_label_, "T-Watch S3 Plus");
+  lv_label_set_text(watchface_subtitle_label_, "Waiting for RTC time");
   lv_obj_set_style_text_font(watchface_subtitle_label_, &lv_font_montserrat_14, 0);
   lv_obj_set_style_text_color(watchface_subtitle_label_, lv_color_hex(0xB0B0B0), 0);
   lv_obj_align_to(watchface_subtitle_label_, watchface_time_label_, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 10);
@@ -411,6 +535,28 @@ bool DisplayTask::create_screens() {
   lv_obj_set_width(watchface_power_label_, 170);
   lv_label_set_long_mode(watchface_power_label_, LV_LABEL_LONG_WRAP);
   lv_obj_align_to(watchface_power_label_, watchface_subtitle_label_, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 10);
+
+  lv_obj_set_size(watchface_settings_button_, 110, 30);
+  lv_obj_set_style_bg_color(watchface_settings_button_, lv_color_hex(0x1F3C5A), 0);
+  lv_obj_set_style_bg_opa(watchface_settings_button_, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_width(watchface_settings_button_, 0, 0);
+  lv_obj_set_style_radius(watchface_settings_button_, 10, 0);
+  lv_obj_add_event_cb(watchface_settings_button_,
+                      &DisplayTask::power_menu_button_event_cb,
+                      LV_EVENT_CLICKED,
+                      this);
+  lv_obj_set_user_data(watchface_settings_button_,
+                       reinterpret_cast<void*>(static_cast<uintptr_t>(UiAction::OpenSettings)));
+  lv_obj_align_to(watchface_settings_button_, watchface_power_label_, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 12);
+
+  lv_obj_t* watchface_settings_label = lv_label_create(watchface_settings_button_);
+  if (watchface_settings_label == nullptr) {
+    return false;
+  }
+  lv_label_set_text(watchface_settings_label, "Settings");
+  lv_obj_set_style_text_font(watchface_settings_label, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_color(watchface_settings_label, lv_color_hex(0xFFFFFF), 0);
+  lv_obj_center(watchface_settings_label);
 
   lv_label_set_text(watchface_hint_label_, "Long press side button for menu");
   lv_obj_set_style_text_font(watchface_hint_label_, &lv_font_montserrat_14, 0);
@@ -474,7 +620,143 @@ bool DisplayTask::create_screens() {
     return false;
   }
 
+  settings_screen_ = lv_obj_create(nullptr);
+  if (settings_screen_ == nullptr) {
+    return false;
+  }
+  style_screen_black(settings_screen_);
+  lv_obj_set_size(settings_screen_, lcd.width, lcd.height);
+  lv_obj_remove_flag(settings_screen_, LV_OBJ_FLAG_SCROLLABLE);
+
+  lv_obj_t* settings_card = lv_obj_create(settings_screen_);
+  if (settings_card == nullptr) {
+    return false;
+  }
+  lv_obj_set_size(settings_card, 212, 184);
+  lv_obj_center(settings_card);
+  lv_obj_remove_flag(settings_card, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_style_bg_color(settings_card, lv_color_hex(0x101010), 0);
+  lv_obj_set_style_bg_opa(settings_card, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_width(settings_card, 1, 0);
+  lv_obj_set_style_border_color(settings_card, lv_color_hex(0x2E2E2E), 0);
+  lv_obj_set_style_radius(settings_card, 18, 0);
+  lv_obj_set_style_pad_all(settings_card, 14, 0);
+
+  lv_obj_t* settings_title = lv_label_create(settings_card);
+  settings_value_label_ = lv_label_create(settings_card);
+  settings_field_label_ = lv_label_create(settings_card);
+  settings_status_label_ = lv_label_create(settings_card);
+  if (settings_title == nullptr ||
+      settings_value_label_ == nullptr ||
+      settings_field_label_ == nullptr ||
+      settings_status_label_ == nullptr) {
+    return false;
+  }
+
+  lv_label_set_text(settings_title, "Settings / Time");
+  lv_obj_set_style_text_font(settings_title, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_color(settings_title, lv_color_hex(0xF5F5F5), 0);
+  lv_obj_align(settings_title, LV_ALIGN_TOP_MID, 0, 0);
+
+  lv_label_set_text(settings_value_label_, "2026-01-01 00:00");
+  lv_obj_set_style_text_font(settings_value_label_, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_color(settings_value_label_, lv_color_hex(0xD9E4FF), 0);
+  lv_obj_align_to(settings_value_label_, settings_title, LV_ALIGN_OUT_BOTTOM_MID, 0, 14);
+
+  lv_label_set_text(settings_field_label_, "Editing: Year");
+  lv_obj_set_style_text_font(settings_field_label_, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_color(settings_field_label_, lv_color_hex(0x9AA4B5), 0);
+  lv_obj_align_to(settings_field_label_, settings_value_label_, LV_ALIGN_OUT_BOTTOM_MID, 0, 10);
+
+  lv_label_set_text(settings_status_label_, "Adjust fields, then save");
+  lv_obj_set_style_text_font(settings_status_label_, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_color(settings_status_label_, lv_color_hex(0x7BA7C7), 0);
+  lv_obj_align(settings_status_label_, LV_ALIGN_BOTTOM_MID, 0, -6);
+
+  lv_obj_t* settings_button_grid = lv_obj_create(settings_card);
+  if (settings_button_grid == nullptr) {
+    return false;
+  }
+  lv_obj_set_size(settings_button_grid, 180, 88);
+  lv_obj_align(settings_button_grid, LV_ALIGN_CENTER, 0, 26);
+  lv_obj_remove_flag(settings_button_grid, LV_OBJ_FLAG_SCROLLABLE);
+  lv_obj_set_style_bg_opa(settings_button_grid, LV_OPA_TRANSP, 0);
+  lv_obj_set_style_border_width(settings_button_grid, 0, 0);
+  lv_obj_set_style_pad_all(settings_button_grid, 0, 0);
+  lv_obj_set_style_pad_gap(settings_button_grid, 8, 0);
+  lv_obj_set_flex_flow(settings_button_grid, LV_FLEX_FLOW_ROW_WRAP);
+
+  const struct {
+    const char* text;
+    SettingsControlAction action;
+    uint32_t color;
+  } settings_buttons[] = {
+      {"Prev", SettingsControlAction::PreviousField, 0x334155},
+      {"Next", SettingsControlAction::NextField, 0x334155},
+      {"-", SettingsControlAction::DecrementField, 0x4B5563},
+      {"+", SettingsControlAction::IncrementField, 0x4B5563},
+      {"Save", SettingsControlAction::Save, 0x14532D},
+      {"Cancel", SettingsControlAction::Cancel, 0x6F1D1B},
+  };
+
+  for (const auto& button_spec : settings_buttons) {
+    lv_obj_t* button = lv_button_create(settings_button_grid);
+    if (button == nullptr) {
+      return false;
+    }
+    lv_obj_set_size(button, 86, 24);
+    lv_obj_remove_flag(button, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_color(button, lv_color_hex(button_spec.color), 0);
+    lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(button, 0, 0);
+    lv_obj_set_style_radius(button, 10, 0);
+    lv_obj_add_event_cb(button,
+                        &DisplayTask::settings_button_event_cb,
+                        LV_EVENT_CLICKED,
+                        this);
+    lv_obj_set_user_data(button,
+                         reinterpret_cast<void*>(static_cast<uintptr_t>(button_spec.action)));
+
+    lv_obj_t* label = lv_label_create(button);
+    if (label == nullptr) {
+      return false;
+    }
+    lv_label_set_text(label, button_spec.text);
+    lv_obj_set_style_text_font(label, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(label, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_center(label);
+  }
+
   return true;
+}
+
+void DisplayTask::update_watchface_time_labels() {
+  if (watchface_time_label_ == nullptr || watchface_subtitle_label_ == nullptr) {
+    return;
+  }
+
+  if (!time_summary_valid_ || !time_summary_.valid) {
+    lv_label_set_text(watchface_time_label_, "--:--:--");
+    lv_label_set_text(watchface_subtitle_label_, "Waiting for RTC time");
+    return;
+  }
+
+  char time_buffer[16] = {};
+  char date_buffer[24] = {};
+  std::snprintf(time_buffer,
+                sizeof(time_buffer),
+                "%02u:%02u:%02u",
+                static_cast<unsigned>(time_summary_.hour),
+                static_cast<unsigned>(time_summary_.minute),
+                static_cast<unsigned>(time_summary_.second));
+  std::snprintf(date_buffer,
+                sizeof(date_buffer),
+                "%04u-%02u-%02u",
+                static_cast<unsigned>(time_summary_.year),
+                static_cast<unsigned>(time_summary_.month),
+                static_cast<unsigned>(time_summary_.day));
+  lv_label_set_text(watchface_time_label_, time_buffer);
+  lv_label_set_text(watchface_subtitle_label_, date_buffer);
 }
 
 void DisplayTask::update_watchface_power_labels() {
@@ -605,8 +887,184 @@ bool DisplayTask::post_ui_action(UiAction action) {
   return twatch::app::system_task().post(event, pdMS_TO_TICKS(10));
 }
 
+bool DisplayTask::post_rtc_set_request() {
+  const SystemEvent event {
+      SystemMessage::RtcSetRequested,
+      static_cast<uint32_t>(xTaskGetTickCount()),
+      twatch::app::encode_rtc_set_request_value(settings_time_.year,
+                                                settings_time_.month,
+                                                settings_time_.day,
+                                                settings_time_.hour,
+                                                settings_time_.minute),
+  };
+  return twatch::app::system_task().post(event, pdMS_TO_TICKS(10));
+}
+
 bool DisplayTask::is_edge_back_enabled() const {
-  return current_screen_ == ScreenKind::PowerMenu;
+  return current_screen_ == ScreenKind::PowerMenu || current_screen_ == ScreenKind::Settings;
+}
+
+void DisplayTask::initialize_settings_time_from_summary() {
+  settings_time_.field = EditableTimeField::Year;
+  settings_time_.initialized = true;
+
+  if (time_summary_valid_ && time_summary_.valid) {
+    settings_time_.year = time_summary_.year;
+    settings_time_.month = time_summary_.month;
+    settings_time_.day = time_summary_.day;
+    settings_time_.hour = time_summary_.hour;
+    settings_time_.minute = time_summary_.minute;
+  } else {
+    settings_time_.year = twatch::app::kRtcSetYearBase;
+    settings_time_.month = 1U;
+    settings_time_.day = 1U;
+    settings_time_.hour = 0U;
+    settings_time_.minute = 0U;
+  }
+
+  normalize_settings_time();
+}
+
+void DisplayTask::normalize_settings_time() {
+  if (settings_time_.year < twatch::app::kRtcSetYearBase) {
+    settings_time_.year = twatch::app::kRtcSetYearBase;
+  } else if (settings_time_.year > twatch::app::kRtcSetYearMax) {
+    settings_time_.year = twatch::app::kRtcSetYearMax;
+  }
+
+  if (settings_time_.month < 1U) {
+    settings_time_.month = 12U;
+  } else if (settings_time_.month > 12U) {
+    settings_time_.month = 1U;
+  }
+
+  const uint8_t max_day = twatch::utils::days_in_month(settings_time_.year, settings_time_.month);
+  if (settings_time_.day < 1U) {
+    settings_time_.day = max_day;
+  } else if (settings_time_.day > max_day) {
+    settings_time_.day = max_day;
+  }
+
+  if (settings_time_.hour > 23U) {
+    settings_time_.hour = 0U;
+  }
+  if (settings_time_.minute > 59U) {
+    settings_time_.minute = 0U;
+  }
+}
+
+void DisplayTask::adjust_settings_field(int delta) {
+  switch (settings_time_.field) {
+    case EditableTimeField::Year:
+      if (delta > 0) {
+        settings_time_.year =
+            settings_time_.year >= twatch::app::kRtcSetYearMax ? twatch::app::kRtcSetYearBase
+                                                               : static_cast<uint16_t>(settings_time_.year + 1U);
+      } else {
+        settings_time_.year =
+            settings_time_.year <= twatch::app::kRtcSetYearBase ? twatch::app::kRtcSetYearMax
+                                                                : static_cast<uint16_t>(settings_time_.year - 1U);
+      }
+      break;
+    case EditableTimeField::Month:
+      if (delta > 0) {
+        settings_time_.month = settings_time_.month >= 12U ? 1U : static_cast<uint8_t>(settings_time_.month + 1U);
+      } else {
+        settings_time_.month = settings_time_.month <= 1U ? 12U : static_cast<uint8_t>(settings_time_.month - 1U);
+      }
+      break;
+    case EditableTimeField::Day:
+    {
+      const uint8_t max_day = twatch::utils::days_in_month(settings_time_.year, settings_time_.month);
+      if (delta > 0) {
+        settings_time_.day = settings_time_.day >= max_day ? 1U : static_cast<uint8_t>(settings_time_.day + 1U);
+      } else {
+        settings_time_.day = settings_time_.day <= 1U ? max_day : static_cast<uint8_t>(settings_time_.day - 1U);
+      }
+      break;
+    }
+    case EditableTimeField::Hour:
+      if (delta > 0) {
+        settings_time_.hour = settings_time_.hour >= 23U ? 0U : static_cast<uint8_t>(settings_time_.hour + 1U);
+      } else {
+        settings_time_.hour = settings_time_.hour == 0U ? 23U : static_cast<uint8_t>(settings_time_.hour - 1U);
+      }
+      break;
+    case EditableTimeField::Minute:
+      if (delta > 0) {
+        settings_time_.minute = settings_time_.minute >= 59U ? 0U : static_cast<uint8_t>(settings_time_.minute + 1U);
+      } else {
+        settings_time_.minute =
+            settings_time_.minute == 0U ? 59U : static_cast<uint8_t>(settings_time_.minute - 1U);
+      }
+      break;
+  }
+
+  normalize_settings_time();
+}
+
+void DisplayTask::update_settings_labels() {
+  if (settings_value_label_ == nullptr || settings_field_label_ == nullptr || settings_status_label_ == nullptr) {
+    return;
+  }
+
+  char value_buffer[32] = {};
+  char field_buffer[32] = {};
+  std::snprintf(value_buffer,
+                sizeof(value_buffer),
+                "%04u-%02u-%02u %02u:%02u",
+                static_cast<unsigned>(settings_time_.year),
+                static_cast<unsigned>(settings_time_.month),
+                static_cast<unsigned>(settings_time_.day),
+                static_cast<unsigned>(settings_time_.hour),
+                static_cast<unsigned>(settings_time_.minute));
+  std::snprintf(field_buffer,
+                sizeof(field_buffer),
+                "Editing: %s",
+                editable_time_field_name(settings_time_.field));
+  lv_label_set_text(settings_value_label_, value_buffer);
+  lv_label_set_text(settings_field_label_, field_buffer);
+}
+
+void DisplayTask::handle_settings_action(SettingsControlAction action) {
+  if (!settings_time_.initialized) {
+    initialize_settings_time_from_summary();
+  }
+
+  switch (action) {
+    case SettingsControlAction::PreviousField:
+      settings_time_.field = previous_editable_field(settings_time_.field);
+      lv_label_set_text(settings_status_label_, "Field changed");
+      break;
+    case SettingsControlAction::NextField:
+      settings_time_.field = next_editable_field(settings_time_.field);
+      lv_label_set_text(settings_status_label_, "Field changed");
+      break;
+    case SettingsControlAction::DecrementField:
+      adjust_settings_field(-1);
+      lv_label_set_text(settings_status_label_, "Value updated");
+      break;
+    case SettingsControlAction::IncrementField:
+      adjust_settings_field(1);
+      lv_label_set_text(settings_status_label_, "Value updated");
+      break;
+    case SettingsControlAction::Save:
+      if (!post_rtc_set_request()) {
+        lv_label_set_text(settings_status_label_, "Save queue failed");
+        ESP_LOGW(kLogTag, "failed to enqueue rtc set request");
+        return;
+      }
+      lv_label_set_text(settings_status_label_, "Saving...");
+      break;
+    case SettingsControlAction::Cancel:
+      if (!post_ui_action(UiAction::NavigateBack)) {
+        ESP_LOGW(kLogTag, "failed to post ui action: action=%u",
+                 static_cast<unsigned>(UiAction::NavigateBack));
+      }
+      return;
+  }
+
+  update_settings_labels();
 }
 
 void DisplayTask::reset_edge_swipe() {
@@ -744,6 +1202,7 @@ void DisplayTask::render_watchface(const char* reason) {
   touch_enabled_ = true;
   current_screen_ = ScreenKind::Watchface;
   reset_edge_swipe();
+  update_watchface_time_labels();
   update_watchface_power_labels();
   (void) twatch::bsp::lcd_fill_color(0x0000U);
   if (watchface_screen_ != nullptr) {
@@ -765,6 +1224,24 @@ void DisplayTask::render_power_menu(const char* reason) {
     lv_refr_now(display_);
   }
   ESP_LOGI(kLogTag, "screen -> power_menu, reason=%s", reason != nullptr ? reason : "none");
+}
+
+void DisplayTask::render_settings(const char* reason) {
+  touch_enabled_ = true;
+  current_screen_ = ScreenKind::Settings;
+  reset_edge_swipe();
+  initialize_settings_time_from_summary();
+  update_settings_labels();
+  if (settings_status_label_ != nullptr) {
+    lv_label_set_text(settings_status_label_, "Adjust fields, then save");
+  }
+  (void) twatch::bsp::lcd_fill_color(0x0000U);
+  if (settings_screen_ != nullptr) {
+    lv_screen_load(settings_screen_);
+    lv_obj_invalidate(settings_screen_);
+    lv_refr_now(display_);
+  }
+  ESP_LOGI(kLogTag, "screen -> settings, reason=%s", reason != nullptr ? reason : "none");
 }
 
 void DisplayTask::render_screen_off(const char* reason) {
@@ -790,6 +1267,9 @@ void DisplayTask::handle_event(const DisplayEvent& event) {
     case DisplayMessage::ShowPowerMenu:
       render_power_menu(event.reason);
       break;
+    case DisplayMessage::ShowSettings:
+      render_settings(event.reason);
+      break;
     case DisplayMessage::ScreenOff:
       render_screen_off(event.reason);
       break;
@@ -800,6 +1280,16 @@ void DisplayTask::handle_event(const DisplayEvent& event) {
       power_summary_ = event.power_summary;
       power_summary_valid_ = true;
       update_watchface_power_labels();
+      break;
+    case DisplayMessage::UpdateTimeSummary:
+      time_summary_ = event.time_summary;
+      time_summary_valid_ = true;
+      update_watchface_time_labels();
+      break;
+    case DisplayMessage::RtcSetFailed:
+      if (settings_status_label_ != nullptr) {
+        lv_label_set_text(settings_status_label_, "Save failed");
+      }
       break;
   }
 }
@@ -843,6 +1333,10 @@ bool app_display_show_power_menu(const char* reason) {
   return display_task().post(DisplayMessage::ShowPowerMenu, reason);
 }
 
+bool app_display_show_settings(const char* reason) {
+  return display_task().post(DisplayMessage::ShowSettings, reason);
+}
+
 bool app_display_note_sleep(const char* reason) {
   return display_task().post(DisplayMessage::ScreenOff, reason);
 }
@@ -858,8 +1352,24 @@ bool app_display_update_power_summary(const DisplayPowerSummary& summary, const 
       reason,
       0,
       summary,
+      {},
   };
   return display_task().post(event);
+}
+
+bool app_display_update_time_summary(const DisplayTimeSummary& summary, const char* reason) {
+  DisplayEvent event {
+      DisplayMessage::UpdateTimeSummary,
+      reason,
+      0,
+      {},
+      summary,
+  };
+  return display_task().post(event);
+}
+
+bool app_display_notify_rtc_set_failed(const char* reason) {
+  return display_task().post(DisplayMessage::RtcSetFailed, reason);
 }
 
 }  // namespace twatch::app
