@@ -4,8 +4,10 @@
 #include <freertos/queue.h>
 #include <freertos/task.h>
 
-#include "button_core.h"
+#include "app_display.h"
 #include "app_events.h"
+#include "button_core.h"
+#include "bsp_pmu.h"
 
 namespace twatch::app {
 
@@ -24,11 +26,18 @@ class SystemTask {
  private:
   static void task_entry(void* context);
   void enqueue_button_action(ButtonSource source, ButtonAction action, uint32_t tick);
+  void set_power_state(SystemPowerState next_state, const char* reason);
   void wake_to_watchface(const char* reason);
   void sleep_from_watchface(const char* reason);
   void return_to_watchface_from_foreground(const char* reason);
   void enter_power_menu(const char* reason);
+  void execute_restart_action(const char* reason);
+  void execute_power_off_action(const char* reason);
   void handle_button_action(ButtonSource source, ButtonAction action);
+  void log_pmu_debug_snapshot(const char* reason);
+  bool effective_battery_present() const;
+  void publish_pmu_display_summary(const char* reason);
+  void refresh_pmu_power_status(const char* reason, bool log_unchanged = true);
   void run();
 
   QueueHandle_t queue_ = nullptr;
@@ -36,6 +45,13 @@ class SystemTask {
   SystemPowerState power_state_ = SystemPowerState::Running;
   ForegroundScreen foreground_screen_ = ForegroundScreen::Watchface;
   button_core_t pmu_button_ {};
+  bsp::PmuPowerStatus pmu_status_ {};
+  bool pmu_status_valid_ = false;
+  bool pmu_battery_present_latched_ = false;
+  bool pmu_battery_present_latched_valid_ = false;
+  DisplayPowerSummary last_display_power_summary_ {};
+  bool display_power_summary_valid_ = false;
+  uint32_t pmu_debug_poll_counter_ = 0;
 };
 
 SystemTask& system_task();

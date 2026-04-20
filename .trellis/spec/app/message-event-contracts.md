@@ -208,3 +208,165 @@ const SystemEvent event {
 };
 system_task().post(event, pdMS_TO_TICKS(10));
 ```
+
+## Scenario: PMU IRQ To Power-State Sync
+
+### 1. Scope / Trigger
+
+- Trigger: PMU interrupt routing, AXP2101 button events, charger/VBUS/battery fact updates
+- Scope: `ISR -> SystemTask -> bsp_pmu snapshot -> SystemTask state cache`
+
+### 2. Signatures
+
+Current system-side message:
+
+```cpp
+enum class SystemMessage : uint8_t {
+  PmuInterruptDetected,
+  ButtonStateChanged,
+};
+```
+
+Current BSP-side facts:
+
+```cpp
+struct PmuIrqStatus {
+  uint32_t raw;
+  bool button_pressed;
+  bool button_released;
+  bool button_short_press;
+  bool button_long_press;
+  bool battery_inserted;
+  bool battery_removed;
+  bool vbus_inserted;
+  bool vbus_removed;
+  bool charge_started;
+  bool charge_done;
+};
+
+bool pmu_read_irq_status(PmuIrqStatus* status);
+bool pmu_read_power_status(PmuPowerStatus* status);
+```
+
+### 3. Contracts
+
+- producer for `PmuInterruptDetected`: centralized ISR bridge in `app_system`
+- consumer for `PmuInterruptDetected`: `SystemTask`
+- `PmuInterruptDetected.value` carries the raw PMU IRQ GPIO level only
+- button semantics are derived in `SystemTask` and emitted as `ButtonStateChanged`
+- battery / VBUS / charging semantics stay as PMU facts in `SystemTask`; they must not be tunneled through `UiActionRequested`
+- display-facing power text must use an app-owned summary contract instead of passing `bsp::PmuPowerStatus` into `DisplayTask`
+- display-facing "battery present" may use an app-owned latched fact derived from `battery_inserted` / `battery_removed` IRQs instead of the raw PMU snapshot bit alone
+- one PMU interrupt may lead to both:
+  - button actions
+  - PMU snapshot refresh
+- baseline IRQ enable policy should prefer stable edge/fact sources such as `PEK`, `BAT_INSERT/REMOVE`, and `VBUS_INSERT/REMOVE`
+- noisy charge-progress IRQs should not stay enabled unless the app has a concrete consumer for them
+
+Current display summary contract:
+
+```cpp
+struct DisplayPowerSummary {
+  bool battery_present;
+  bool external_power_present;
+  bool charging;
+  bool charge_done;
+  int16_t battery_percent;
+};
+
+bool app_display_update_power_summary(const DisplayPowerSummary& summary, const char* reason);
+```
+
+Current watchface mapping rule:
+
+- if `battery_present == false && external_power_present == true`, show `USB power | no battery`
+- if `external_power_present == true`, prefer `Charging` or `External power`
+- while USB / battery hot-plug behavior is under validation, do not append `battery_percent` or `charge_done` text to external-power watchface states
+
+### 4. Validation & Error Matrix
+
+| Event | Producer | Consumer | Required Meaning | Wrong Meaning |
+|-------|----------|----------|------------------|---------------|
+| `PmuInterruptDetected` | ISR/app bridge | `SystemTask` | raw PMU interrupt fact | "user requested power menu" |
+| `ButtonStateChanged(PmuPek, ShortPress)` | `SystemTask` | `SystemTask` | app-level button semantic | raw IRQ bit copied blindly upward |
+| PMU snapshot refresh after IRQ | `SystemTask` local step | `SystemTask` state cache | charger/battery/VBUS facts updated | PMU facts converted into fake UI actions |
+
+### 5. Good/Base/Bad Cases
+
+#### Good
+
+- one PMU IRQ can update both button flow and charger/battery state
+- UI actions remain separate from PMU facts
+
+#### Base
+
+- current V1 uses PMU facts mainly for logs and state cache, not full policy yet
+
+#### Bad
+
+- PMU IRQ handler only processes PEK and silently drops charger/battery changes
+- app invents a `UiAction` just to move battery facts across layers
+- `DisplayTask` reading AXP2101 status directly or depending on BSP structs for simple watchface text
+
+### 6. Tests Required
+
+- PEK short press still logs button action and changes sleep/wake flow
+- PEK long press still opens power menu
+- charger insert/remove logs PMU interrupt facts without needing a UI gesture path
+- watchface power text updates after battery remove/insert without any BSP call from LVGL code
+
+## Scenario: Power Menu Actions To Real Execution
+
+### 1. Scope / Trigger
+
+- Trigger: tapping `Restart` or `Power Off` in the power menu
+- Scope: `DisplayTask -> SystemTask -> ESP-IDF / bsp_pmu`
+
+### 2. Signatures
+
+Relevant UI actions:
+
+```cpp
+enum class UiAction : uint8_t {
+  PowerMenuRestart = 2,
+  PowerMenuPowerOff = 3,
+};
+```
+
+Relevant execution endpoints:
+
+```cpp
+void SystemTask::execute_restart_action(const char* reason);
+void SystemTask::execute_power_off_action(const char* reason);
+bool pmu_shutdown();
+```
+
+### 3. Contracts
+
+- producer for `UiActionRequested(PowerMenuRestart/PowerMenuPowerOff)`: `DisplayTask`
+- consumer for those actions: `SystemTask`
+- `DisplayTask` must not call `esp_restart()` or PMU shutdown APIs directly
+- `Restart` is an app-owned orchestration action that may blank the display first, then call `esp_restart()`
+- `Power Off` is an app-owned orchestration action that may blank the display first, then call `bsp_pmu::pmu_shutdown()`
+- `pmu_shutdown()` is a BSP capability, not a UI action
+
+### 4. Good/Base/Bad Cases
+
+#### Good
+
+- power menu buttons map to real execution without bypassing `SystemTask`
+
+#### Base
+
+- a short flush delay before restart or shutdown is acceptable to darken the display and flush logs
+
+#### Bad
+
+- LVGL button callbacks calling PMU register writes or `esp_restart()` directly
+- restart or shutdown logic implemented as placeholder logs only
+
+### 5. Tests Required
+
+- tapping `Restart` logs the UI request and the restart execution path, then the board reboots
+- tapping `Power Off` logs the UI request and the PMU shutdown request, then the board powers down
+- tapping `Cancel` still returns to watchface without rebooting or powering down

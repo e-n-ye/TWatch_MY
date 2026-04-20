@@ -1,0 +1,63 @@
+{
+  "id": "pmu-basic-state-management",
+  "name": "pmu-basic-state-management",
+  "title": "PMU And Basic Power State Management",
+  "description": "Build the first app-owned PMU and basic power state baseline around AXP2101 facts, charger status, and explicit lifecycle handling.",
+  "status": "in_progress",
+  "dev_type": "docs",
+  "scope": null,
+  "package": null,
+  "priority": "P1",
+  "creator": "en",
+  "assignee": "en",
+  "createdAt": "2026-04-20",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "master",
+  "worktree_path": null,
+  "current_phase": 0,
+  "next_action": [
+    {
+      "phase": 1,
+      "action": "brainstorm"
+    },
+    {
+      "phase": 2,
+      "action": "research"
+    },
+    {
+      "phase": 3,
+      "action": "implement"
+    },
+    {
+      "phase": 4,
+      "action": "check"
+    },
+    {
+      "phase": 5,
+      "action": "update-spec"
+    },
+    {
+      "phase": 6,
+      "action": "record-session"
+    }
+  ],
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [
+    "main/app/include/app_events.h",
+    "main/app/include/app_system_task.h",
+    "main/app/src/app_system.cpp",
+    "main/app/src/app_system_task.cpp",
+    "main/bsp/include/bsp_pmu.h",
+    "main/bsp/src/bsp_pmu.cpp",
+    ".trellis/spec/app/power-lifecycle.md",
+    ".trellis/spec/app/message-event-contracts.md",
+    ".trellis/spec/bsp/bus-gatekeeper.md"
+  ],
+  "notes": "Implementation complete and manually validated on hardware. Baseline AXP2101 fact handling, PMU IRQ decoding, app-owned PMU cache, watchface power summary, and charger/battery/VBUS logging are in place. Battery hot-plug under USB power is eventually consistent rather than immediate on this board, so UX mapping was reduced to stable coarse states.",
+  "meta": {}
+}

@@ -1,5 +1,6 @@
 #include "app_system_task.h"
 
+#include <esp_system.h>
 #include <esp_log.h>
 
 #include "app_display.h"
@@ -12,6 +13,10 @@ constexpr char kLogTag[] = "app_system";
 constexpr uint32_t kQueueDepth = 8;
 constexpr uint32_t kStackBytes = 4096;
 constexpr UBaseType_t kPriority = 5;
+constexpr TickType_t kPmuPollIntervalTicks = pdMS_TO_TICKS(1000);
+constexpr uint32_t kPmuDebugPollModulo = 5;
+constexpr uint16_t kBatteryAbsentMvThreshold = 1000;
+constexpr TickType_t kPowerActionFlushDelayTicks = pdMS_TO_TICKS(80);
 
 const char* button_source_name(twatch::app::ButtonSource source) {
   switch (source) {
@@ -48,6 +53,64 @@ const char* foreground_screen_name(twatch::app::ForegroundScreen screen) {
     default:
       return "unknown";
   }
+}
+
+const char* system_power_state_name(twatch::app::SystemPowerState state) {
+  switch (state) {
+    case twatch::app::SystemPowerState::Running:
+      return "running";
+    case twatch::app::SystemPowerState::GoingToSleep:
+      return "going_to_sleep";
+    case twatch::app::SystemPowerState::Sleeping:
+      return "sleeping";
+    case twatch::app::SystemPowerState::Waking:
+      return "waking";
+    default:
+      return "unknown";
+  }
+}
+
+const char* pmu_charge_state_name(twatch::bsp::PmuChargeState state) {
+  switch (state) {
+    case twatch::bsp::PmuChargeState::Trickle:
+      return "trickle";
+    case twatch::bsp::PmuChargeState::PreCharge:
+      return "pre_charge";
+    case twatch::bsp::PmuChargeState::ConstantCurrent:
+      return "constant_current";
+    case twatch::bsp::PmuChargeState::ConstantVoltage:
+      return "constant_voltage";
+    case twatch::bsp::PmuChargeState::ChargeDone:
+      return "charge_done";
+    case twatch::bsp::PmuChargeState::Stop:
+      return "stop";
+    case twatch::bsp::PmuChargeState::Discharging:
+      return "discharging";
+    default:
+      return "unknown";
+  }
+}
+
+bool pmu_status_equal(const twatch::bsp::PmuPowerStatus& lhs,
+                      const twatch::bsp::PmuPowerStatus& rhs) {
+  return lhs.battery_present == rhs.battery_present &&
+         lhs.battery_active == rhs.battery_active &&
+         lhs.vbus_good == rhs.vbus_good &&
+         lhs.vbus_present == rhs.vbus_present &&
+         lhs.charging == rhs.charging &&
+         lhs.discharge_active == rhs.discharge_active &&
+         lhs.power_on == rhs.power_on &&
+         lhs.charge_done == rhs.charge_done &&
+         lhs.battery_voltage_valid == rhs.battery_voltage_valid;
+}
+
+bool display_power_summary_equal(const twatch::app::DisplayPowerSummary& lhs,
+                                 const twatch::app::DisplayPowerSummary& rhs) {
+  return lhs.battery_present == rhs.battery_present &&
+         lhs.external_power_present == rhs.external_power_present &&
+         lhs.charging == rhs.charging &&
+         lhs.charge_done == rhs.charge_done &&
+         lhs.battery_percent == rhs.battery_percent;
 }
 
 const char* ui_action_name(twatch::app::UiAction action) {
@@ -138,19 +201,144 @@ void SystemTask::enqueue_button_action(ButtonSource source,
   }
 }
 
+void SystemTask::set_power_state(SystemPowerState next_state, const char* reason) {
+  if (power_state_ == next_state) {
+    return;
+  }
+
+  ESP_LOGI(kLogTag,
+           "power state transition: %s -> %s reason=%s",
+           system_power_state_name(power_state_),
+           system_power_state_name(next_state),
+           reason);
+  power_state_ = next_state;
+}
+
+void SystemTask::log_pmu_debug_snapshot(const char* reason) {
+  bsp::PmuDebugSnapshot snapshot {};
+  if (!bsp::pmu_read_debug_snapshot(&snapshot)) {
+    ESP_LOGW(kLogTag, "failed to read pmu debug snapshot: reason=%s", reason);
+    return;
+  }
+
+  ESP_LOGI(kLogTag,
+           "pmu debug: reason=%s status1=0x%02x status2=0x%02x adc=0x%02x bat_det=0x%02x irq_en=[0x%02x 0x%02x 0x%02x] battery_pct_raw=0x%02x",
+           reason,
+           snapshot.status1,
+           snapshot.status2,
+           snapshot.adc_channel_ctrl,
+           snapshot.battery_detect_ctrl,
+           snapshot.irq_enable1,
+           snapshot.irq_enable2,
+           snapshot.irq_enable3,
+           snapshot.battery_percent_raw);
+}
+
+bool SystemTask::effective_battery_present() const {
+  if (pmu_status_valid_ &&
+      pmu_status_.vbus_present &&
+      pmu_status_.battery_voltage_valid &&
+      pmu_status_.battery_mv < kBatteryAbsentMvThreshold) {
+    return false;
+  }
+  if (pmu_battery_present_latched_valid_) {
+    return pmu_battery_present_latched_;
+  }
+  return pmu_status_.battery_present;
+}
+
+void SystemTask::publish_pmu_display_summary(const char* reason) {
+  if (!pmu_status_valid_) {
+    return;
+  }
+
+  const DisplayPowerSummary summary {
+      effective_battery_present(),
+      pmu_status_.vbus_present,
+      pmu_status_.charging,
+      pmu_status_.charge_done,
+      pmu_status_.battery_percent,
+  };
+  if (display_power_summary_valid_ &&
+      display_power_summary_equal(last_display_power_summary_, summary)) {
+    return;
+  }
+
+  last_display_power_summary_ = summary;
+  display_power_summary_valid_ = true;
+  if (!app_display_update_power_summary(summary, reason)) {
+    ESP_LOGW(kLogTag, "failed to publish power summary to display: reason=%s", reason);
+  }
+}
+
+void SystemTask::refresh_pmu_power_status(const char* reason, bool log_unchanged) {
+  bsp::PmuPowerStatus next_status {};
+  if (!bsp::pmu_read_power_status(&next_status)) {
+    ESP_LOGW(kLogTag, "failed to refresh pmu power status: reason=%s", reason);
+    return;
+  }
+
+  const bool changed = !pmu_status_valid_ || !pmu_status_equal(pmu_status_, next_status);
+  pmu_status_ = next_status;
+  pmu_status_valid_ = true;
+  if (!pmu_battery_present_latched_valid_) {
+    pmu_battery_present_latched_ = pmu_status_.battery_present;
+    pmu_battery_present_latched_valid_ = true;
+  } else if (!pmu_status_.battery_present) {
+    // AXP2101 battery-present snapshot can drift back to "present" under USB-only power.
+    // Treat an explicit "battery absent" snapshot as authoritative for the app-owned latch.
+    pmu_battery_present_latched_ = false;
+  }
+
+  if (!changed) {
+    publish_pmu_display_summary(reason);
+    if (log_unchanged && reason != nullptr) {
+      ESP_LOGI(kLogTag,
+               "pmu state sync: reason=%s unchanged battery=%d%% batt_valid=%u vbus=%umV charging=%u present=%u external=%u",
+               reason,
+               static_cast<int>(pmu_status_.battery_percent),
+               static_cast<unsigned>(pmu_status_.battery_voltage_valid),
+               static_cast<unsigned>(pmu_status_.vbus_mv),
+               static_cast<unsigned>(pmu_status_.charging),
+               static_cast<unsigned>(pmu_status_.battery_present),
+               static_cast<unsigned>(pmu_status_.vbus_present));
+    }
+    return;
+  }
+
+  publish_pmu_display_summary(reason);
+
+  ESP_LOGI(kLogTag,
+           "pmu state updated: reason=%s raw=0x%04x battery_present=%u battery_effective=%u battery_active=%u vbus_good=%u vbus_present=%u charging=%u charge_done=%u charge_state=%s batt_valid=%u batt=%umV vbus=%umV battery_pct=%d",
+           reason,
+           static_cast<unsigned>(pmu_status_.raw_status),
+           static_cast<unsigned>(pmu_status_.battery_present),
+           static_cast<unsigned>(effective_battery_present()),
+           static_cast<unsigned>(pmu_status_.battery_active),
+           static_cast<unsigned>(pmu_status_.vbus_good),
+           static_cast<unsigned>(pmu_status_.vbus_present),
+           static_cast<unsigned>(pmu_status_.charging),
+           static_cast<unsigned>(pmu_status_.charge_done),
+           pmu_charge_state_name(pmu_status_.charge_state),
+           static_cast<unsigned>(pmu_status_.battery_voltage_valid),
+           static_cast<unsigned>(pmu_status_.battery_mv),
+           static_cast<unsigned>(pmu_status_.vbus_mv),
+           static_cast<int>(pmu_status_.battery_percent));
+}
+
 void SystemTask::wake_to_watchface(const char* reason) {
-  power_state_ = SystemPowerState::Waking;
+  set_power_state(SystemPowerState::Waking, reason);
   foreground_screen_ = ForegroundScreen::Watchface;
   bsp::board_backlight_set(true);
-  power_state_ = SystemPowerState::Running;
+  set_power_state(SystemPowerState::Running, reason);
   app_display_show_watchface(reason);
   ESP_LOGI(kLogTag, "wake to watchface: reason=%s", reason);
 }
 
 void SystemTask::sleep_from_watchface(const char* reason) {
-  power_state_ = SystemPowerState::GoingToSleep;
+  set_power_state(SystemPowerState::GoingToSleep, reason);
   bsp::board_backlight_set(false);
-  power_state_ = SystemPowerState::Sleeping;
+  set_power_state(SystemPowerState::Sleeping, reason);
   foreground_screen_ = ForegroundScreen::Watchface;
   app_display_note_sleep(reason);
   ESP_LOGI(kLogTag, "enter sleep: reason=%s", reason);
@@ -161,7 +349,7 @@ void SystemTask::return_to_watchface_from_foreground(const char* reason) {
   if (!bsp::board_backlight_is_enabled()) {
     bsp::board_backlight_set(true);
   }
-  power_state_ = SystemPowerState::Running;
+  set_power_state(SystemPowerState::Running, reason);
   app_display_show_watchface(reason);
   ESP_LOGI(kLogTag, "return to watchface: reason=%s", reason);
 }
@@ -176,9 +364,39 @@ void SystemTask::enter_power_menu(const char* reason) {
   if (!bsp::board_backlight_is_enabled()) {
     bsp::board_backlight_set(true);
   }
-  power_state_ = SystemPowerState::Running;
+  set_power_state(SystemPowerState::Running, reason);
   app_display_show_power_menu(reason);
   ESP_LOGI(kLogTag, "enter power menu: reason=%s", reason);
+}
+
+void SystemTask::execute_restart_action(const char* reason) {
+  ESP_LOGI(kLogTag, "execute restart: reason=%s", reason);
+  foreground_screen_ = ForegroundScreen::Watchface;
+  set_power_state(SystemPowerState::GoingToSleep, reason);
+  bsp::board_backlight_set(false);
+  app_display_note_sleep(reason);
+  vTaskDelay(kPowerActionFlushDelayTicks);
+  esp_restart();
+}
+
+void SystemTask::execute_power_off_action(const char* reason) {
+  ESP_LOGI(kLogTag, "execute power off: reason=%s", reason);
+  foreground_screen_ = ForegroundScreen::Watchface;
+  set_power_state(SystemPowerState::GoingToSleep, reason);
+  bsp::board_backlight_set(false);
+  app_display_note_sleep(reason);
+  vTaskDelay(kPowerActionFlushDelayTicks);
+
+  if (bsp::pmu_shutdown()) {
+    vTaskDelay(pdMS_TO_TICKS(500));
+    ESP_LOGW(kLogTag, "pmu shutdown returned unexpectedly: reason=%s", reason);
+  } else {
+    ESP_LOGE(kLogTag, "power off request failed: reason=%s", reason);
+  }
+
+  set_power_state(SystemPowerState::Running, "power_off_failed");
+  bsp::board_backlight_set(true);
+  app_display_show_power_menu("power_off_failed");
 }
 
 void SystemTask::handle_button_action(ButtonSource source, ButtonAction action) {
@@ -209,30 +427,37 @@ void SystemTask::run() {
 
   while (true) {
     SystemEvent event {};
-    if (xQueueReceive(queue_, &event, portMAX_DELAY) != pdTRUE) {
+    if (xQueueReceive(queue_, &event, kPmuPollIntervalTicks) != pdTRUE) {
+      refresh_pmu_power_status("pmu_periodic_poll", false);
+      ++pmu_debug_poll_counter_;
+      if ((pmu_debug_poll_counter_ % kPmuDebugPollModulo) == 0U) {
+        log_pmu_debug_snapshot("pmu_periodic_poll");
+      }
       continue;
     }
 
     switch (event.id) {
       case SystemMessage::BootCompleted:
-        power_state_ = SystemPowerState::Running;
+        set_power_state(SystemPowerState::Running, "boot_complete");
         foreground_screen_ = ForegroundScreen::Watchface;
         bsp::board_backlight_set(true);
         app_display_show_watchface("boot_complete");
+        refresh_pmu_power_status("boot_complete");
+        log_pmu_debug_snapshot("boot_complete");
         ESP_LOGI(kLogTag, "boot complete");
         break;
       case SystemMessage::WakeRequest:
-        power_state_ = SystemPowerState::Waking;
+        set_power_state(SystemPowerState::Waking, "wake_request");
         ESP_LOGI(kLogTag, "wake request");
-        power_state_ = SystemPowerState::Running;
+        set_power_state(SystemPowerState::Running, "wake_request");
         break;
       case SystemMessage::SleepRequest:
-        power_state_ = SystemPowerState::GoingToSleep;
+        set_power_state(SystemPowerState::GoingToSleep, "sleep_request");
         ESP_LOGI(kLogTag, "sleep request");
-        power_state_ = SystemPowerState::Sleeping;
+        set_power_state(SystemPowerState::Sleeping, "sleep_request");
         break;
       case SystemMessage::SleepEntered:
-        power_state_ = SystemPowerState::Sleeping;
+        set_power_state(SystemPowerState::Sleeping, "sleep_entered");
         ESP_LOGI(kLogTag, "sleep entered");
         break;
       case SystemMessage::TouchInterruptDetected:
@@ -248,11 +473,26 @@ void SystemTask::run() {
         break;
       case SystemMessage::PmuInterruptDetected:
       {
-        twatch::bsp::PmuIrqStatus irq_status {};
-        if (!twatch::bsp::pmu_read_irq_status(&irq_status)) {
+        bsp::PmuIrqStatus irq_status {};
+        if (!bsp::pmu_read_irq_status(&irq_status)) {
           ESP_LOGW(kLogTag, "event received: PMU interrupt but status read failed");
           break;
         }
+
+        ESP_LOGI(kLogTag,
+                 "pmu interrupt: raw=0x%06lx gpio_level=%lu pek=[press=%u release=%u short=%u long=%u] power=[bat_insert=%u bat_remove=%u vbus_insert=%u vbus_remove=%u chg_start=%u chg_done=%u]",
+                 static_cast<unsigned long>(irq_status.raw),
+                 static_cast<unsigned long>(event.value),
+                 static_cast<unsigned>(irq_status.button_pressed),
+                 static_cast<unsigned>(irq_status.button_released),
+                 static_cast<unsigned>(irq_status.button_short_press),
+                 static_cast<unsigned>(irq_status.button_long_press),
+                 static_cast<unsigned>(irq_status.battery_inserted),
+                 static_cast<unsigned>(irq_status.battery_removed),
+                 static_cast<unsigned>(irq_status.vbus_inserted),
+                 static_cast<unsigned>(irq_status.vbus_removed),
+                 static_cast<unsigned>(irq_status.charge_started),
+                 static_cast<unsigned>(irq_status.charge_done));
 
         if (irq_status.button_pressed) {
           if (button_core_update(&pmu_button_, true) == BUTTON_CORE_EVENT_PRESSED) {
@@ -270,17 +510,19 @@ void SystemTask::run() {
         if (irq_status.button_long_press) {
           enqueue_button_action(ButtonSource::PmuPek, ButtonAction::LongPress, event.tick);
         }
-        if (!irq_status.button_pressed &&
-            !irq_status.button_released &&
-            !irq_status.button_short_press &&
-            !irq_status.button_long_press) {
-          ESP_LOGI(kLogTag,
-                   "event received: PMU interrupt (unhandled), raw=0x%06lx gpio_level=%lu",
-                   static_cast<unsigned long>(irq_status.raw),
-                   static_cast<unsigned long>(event.value));
+
+        if (irq_status.battery_inserted) {
+          pmu_battery_present_latched_ = true;
+          pmu_battery_present_latched_valid_ = true;
+        } else if (irq_status.battery_removed) {
+          pmu_battery_present_latched_ = false;
+          pmu_battery_present_latched_valid_ = true;
         }
 
-        if (!twatch::bsp::pmu_clear_irq_status()) {
+        refresh_pmu_power_status("pmu_interrupt");
+        log_pmu_debug_snapshot("pmu_interrupt");
+
+        if (!bsp::pmu_clear_irq_status()) {
           ESP_LOGW(kLogTag, "event received: PMU interrupt but clear failed");
         }
         break;
@@ -294,10 +536,10 @@ void SystemTask::run() {
         const auto source = decode_button_source(event.value);
         const auto action = decode_button_action(event.value);
         ESP_LOGI(kLogTag,
-                 "button action: source=%s action=%s power=%u foreground=%s",
+                 "button action: source=%s action=%s power=%s foreground=%s",
                  button_source_name(source),
                  button_action_name(action),
-                 static_cast<unsigned>(power_state_),
+                 system_power_state_name(power_state_),
                  foreground_screen_name(foreground_screen_));
         handle_button_action(source, action);
         break;
@@ -318,10 +560,10 @@ void SystemTask::run() {
             return_to_watchface_from_foreground("power_menu_cancel");
             break;
           case UiAction::PowerMenuRestart:
-            ESP_LOGI(kLogTag, "restart action placeholder requested from ui");
+            execute_restart_action("power_menu_restart");
             break;
           case UiAction::PowerMenuPowerOff:
-            ESP_LOGI(kLogTag, "power off action placeholder requested from ui");
+            execute_power_off_action("power_menu_power_off");
             break;
           default:
             break;

@@ -1,5 +1,6 @@
 #include "app_display.h"
 
+#include <cstdio>
 #include <cstdint>
 
 #include <esp_heap_caps.h>
@@ -46,6 +47,7 @@ enum class DisplayMessage : uint8_t {
   ShowPowerMenu,
   ScreenOff,
   TouchInterrupt,
+  UpdatePowerSummary,
 };
 
 enum class ScreenKind : uint8_t {
@@ -58,6 +60,7 @@ struct DisplayEvent {
   DisplayMessage id;
   const char* reason;
   uint32_t value;
+  twatch::app::DisplayPowerSummary power_summary;
 };
 
 uint32_t clamp_delay_ms(uint32_t value) {
@@ -98,6 +101,7 @@ class DisplayTask {
  public:
   bool start();
   bool post(DisplayMessage message, const char* reason = nullptr, uint32_t value = 0);
+  bool post(const DisplayEvent& event);
 
  private:
   static void task_entry(void* context);
@@ -121,6 +125,7 @@ class DisplayTask {
   void reset_edge_swipe();
   bool try_handle_edge_swipe(const lv_point_t& point, bool pressed);
   void read_touch(lv_indev_data_t* data);
+  void update_watchface_power_labels();
   void render_watchface(const char* reason);
   void render_power_menu(const char* reason);
   void render_screen_off(const char* reason);
@@ -135,6 +140,7 @@ class DisplayTask {
   lv_obj_t* watchface_screen_ = nullptr;
   lv_obj_t* watchface_time_label_ = nullptr;
   lv_obj_t* watchface_subtitle_label_ = nullptr;
+  lv_obj_t* watchface_power_label_ = nullptr;
   lv_obj_t* watchface_hint_label_ = nullptr;
   lv_obj_t* power_menu_screen_ = nullptr;
   lv_obj_t* power_menu_content_ = nullptr;
@@ -149,6 +155,8 @@ class DisplayTask {
   bool touch_enabled_ = false;
   bool touch_irq_pending_ = false;
   bool touch_tracking_active_ = false;
+  bool power_summary_valid_ = false;
+  twatch::app::DisplayPowerSummary power_summary_ {};
   ScreenKind current_screen_ = ScreenKind::Watchface;
   bool edge_swipe_candidate_ = false;
   bool edge_swipe_triggered_ = false;
@@ -194,17 +202,22 @@ bool DisplayTask::start() {
 }
 
 bool DisplayTask::post(DisplayMessage message, const char* reason, uint32_t value) {
-  if (queue_ == nullptr) {
-    return false;
-  }
-
   const DisplayEvent event {
       message,
       reason,
       value,
+      {},
   };
+  return post(event);
+}
+
+bool DisplayTask::post(const DisplayEvent& event) {
+  if (queue_ == nullptr) {
+    return false;
+  }
+
   if (xQueueSend(queue_, &event, 0) != pdTRUE) {
-    ESP_LOGW(kLogTag, "drop display event: id=%u", static_cast<unsigned>(message));
+    ESP_LOGW(kLogTag, "drop display event: id=%u", static_cast<unsigned>(event.id));
     return false;
   }
   return true;
@@ -373,9 +386,11 @@ bool DisplayTask::create_screens() {
 
   watchface_time_label_ = lv_label_create(watchface_card);
   watchface_subtitle_label_ = lv_label_create(watchface_card);
+  watchface_power_label_ = lv_label_create(watchface_card);
   watchface_hint_label_ = lv_label_create(watchface_screen_);
   if (watchface_time_label_ == nullptr ||
       watchface_subtitle_label_ == nullptr ||
+      watchface_power_label_ == nullptr ||
       watchface_hint_label_ == nullptr) {
     return false;
   }
@@ -389,6 +404,13 @@ bool DisplayTask::create_screens() {
   lv_obj_set_style_text_font(watchface_subtitle_label_, &lv_font_montserrat_14, 0);
   lv_obj_set_style_text_color(watchface_subtitle_label_, lv_color_hex(0xB0B0B0), 0);
   lv_obj_align_to(watchface_subtitle_label_, watchface_time_label_, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 10);
+
+  lv_label_set_text(watchface_power_label_, "Power status unknown");
+  lv_obj_set_style_text_font(watchface_power_label_, &lv_font_montserrat_14, 0);
+  lv_obj_set_style_text_color(watchface_power_label_, lv_color_hex(0x8FD1C7), 0);
+  lv_obj_set_width(watchface_power_label_, 170);
+  lv_label_set_long_mode(watchface_power_label_, LV_LABEL_LONG_WRAP);
+  lv_obj_align_to(watchface_power_label_, watchface_subtitle_label_, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 10);
 
   lv_label_set_text(watchface_hint_label_, "Long press side button for menu");
   lv_obj_set_style_text_font(watchface_hint_label_, &lv_font_montserrat_14, 0);
@@ -453,6 +475,47 @@ bool DisplayTask::create_screens() {
   }
 
   return true;
+}
+
+void DisplayTask::update_watchface_power_labels() {
+  if (watchface_power_label_ == nullptr) {
+    return;
+  }
+
+  if (!power_summary_valid_) {
+    lv_label_set_text(watchface_power_label_, "Power status unknown");
+    ESP_LOGI(kLogTag, "watchface power text -> Power status unknown");
+    return;
+  }
+
+  char buffer[96] = {};
+  if (!power_summary_.battery_present) {
+    if (power_summary_.external_power_present) {
+      std::snprintf(buffer, sizeof(buffer), "USB power | no battery");
+    } else {
+      std::snprintf(buffer, sizeof(buffer), "Battery disconnected");
+    }
+  } else if (power_summary_.external_power_present) {
+    const char* power_text = power_summary_.charging ? "Charging" : "External power";
+    std::snprintf(buffer, sizeof(buffer), "%s", power_text);
+  } else if (power_summary_.battery_percent >= 0) {
+    std::snprintf(buffer,
+                  sizeof(buffer),
+                  "Battery power | %d%%",
+                  static_cast<int>(power_summary_.battery_percent));
+  } else {
+    std::snprintf(buffer, sizeof(buffer), "Battery power");
+  }
+
+  lv_label_set_text(watchface_power_label_, buffer);
+  ESP_LOGI(kLogTag,
+           "watchface power text -> %s [battery=%u external=%u charging=%u done=%u pct=%d]",
+           buffer,
+           static_cast<unsigned>(power_summary_.battery_present),
+           static_cast<unsigned>(power_summary_.external_power_present),
+           static_cast<unsigned>(power_summary_.charging),
+           static_cast<unsigned>(power_summary_.charge_done),
+           static_cast<int>(power_summary_.battery_percent));
 }
 
 void DisplayTask::style_screen_black(lv_obj_t* screen) {
@@ -681,6 +744,7 @@ void DisplayTask::render_watchface(const char* reason) {
   touch_enabled_ = true;
   current_screen_ = ScreenKind::Watchface;
   reset_edge_swipe();
+  update_watchface_power_labels();
   (void) twatch::bsp::lcd_fill_color(0x0000U);
   if (watchface_screen_ != nullptr) {
     lv_screen_load(watchface_screen_);
@@ -732,6 +796,11 @@ void DisplayTask::handle_event(const DisplayEvent& event) {
     case DisplayMessage::TouchInterrupt:
       touch_irq_pending_ = event.value == 0;
       break;
+    case DisplayMessage::UpdatePowerSummary:
+      power_summary_ = event.power_summary;
+      power_summary_valid_ = true;
+      update_watchface_power_labels();
+      break;
   }
 }
 
@@ -781,6 +850,16 @@ bool app_display_note_sleep(const char* reason) {
 bool app_display_notify_touch_interrupt(uint32_t tick, uint32_t level) {
   (void) tick;
   return display_task().post(DisplayMessage::TouchInterrupt, nullptr, level);
+}
+
+bool app_display_update_power_summary(const DisplayPowerSummary& summary, const char* reason) {
+  DisplayEvent event {
+      DisplayMessage::UpdatePowerSummary,
+      reason,
+      0,
+      summary,
+  };
+  return display_task().post(event);
 }
 
 }  // namespace twatch::app

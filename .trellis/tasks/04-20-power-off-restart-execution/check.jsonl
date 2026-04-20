@@ -1,0 +1,4 @@
+{"file": ".claude/commands/trellis/finish-work.md", "reason": "Finish work checklist"}
+{"file": ".claude/commands/trellis/check.md", "reason": "Code quality check spec"}
+{"file": ".trellis/spec/app/message-event-contracts.md", "reason": "Power menu UI actions and system queue contract"}
+{"file": ".trellis/spec/app/power-lifecycle.md", "reason": "App-owned restart and shutdown lifecycle orchestration"}

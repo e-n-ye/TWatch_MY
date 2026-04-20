@@ -1,0 +1,10 @@
+{"file": ".trellis/workflow.md", "reason": "Project workflow and conventions"}
+{"file": ".trellis/spec/shared/memory-concurrency.md", "reason": "Non-blocking and shared-bus rules for PMU handling"}
+{"file": ".trellis/spec/bsp/driver-boundaries.md", "reason": "Keep PMU APIs hardware-fact oriented"}
+{"file": ".trellis/spec/app/message-event-contracts.md", "reason": "Message contract rules for PMU facts and lifecycle events"}
+{"file": ".trellis/spec/app/power-lifecycle.md", "reason": "Canonical running sleeping waking flow and wake-source rules"}
+{"file": ".trellis/spec/bsp/bus-gatekeeper.md", "reason": "PMU stays on shared I2C gatekeeper path"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "PMU work crosses BSP and app boundaries"}
+{"file": "main/bsp/src/bsp_pmu.cpp", "reason": "Current AXP2101 BSP implementation baseline"}
+{"file": "main/app/src/app_system_task.cpp", "reason": "Current system-task power and button orchestration pattern"}
+{"file": ".trellis/spec/guides/non-blocking-rtos-guide.md", "reason": "Power events must stay event-driven"}
