@@ -1,0 +1,4 @@
+{"file": ".trellis/workflow.md", "reason": "Project workflow and conventions"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend development guide"}
+{"file": ".trellis\\spec\\app\\display-flow.md", "reason": "DisplayTask owns page flow and LVGL screen behavior"}
+{"file": ".trellis\\spec\\app\\lvgl-integration.md", "reason": "LVGL object lifecycle and styling stay in app DisplayTask"}

@@ -4,7 +4,6 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
-#include "app_display.h"
 #include "app_events.h"
 #include "app_system_task.h"
 #include "bsp_board.h"
@@ -13,6 +12,7 @@
 #include "bsp_pmu.h"
 #include "bsp_rtc.h"
 #include "bsp_touch.h"
+#include "display/display_facade.h"
 
 namespace {
 
@@ -87,7 +87,7 @@ void app_system_start() {
     ESP_LOGE(kLogTag, "touch init failed");
   }
 
-  if (!app_display_start()) {
+  if (!display::start()) {
     ESP_LOGE(kLogTag, "display init failed");
   }
 

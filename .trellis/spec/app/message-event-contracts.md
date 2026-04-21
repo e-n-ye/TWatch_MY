@@ -274,7 +274,9 @@ struct DisplayPowerSummary {
   int16_t battery_percent;
 };
 
-bool app_display_update_power_summary(const DisplayPowerSummary& summary, const char* reason);
+namespace twatch::app::display {
+bool update_power_summary(const DisplayPowerSummary& summary, const char* reason);
+}
 ```
 
 Current watchface mapping rule:

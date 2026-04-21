@@ -1,0 +1,5 @@
+{"file": ".claude/commands/trellis/finish-work.md", "reason": "Finish work checklist"}
+{"file": ".claude/commands/trellis/check.md", "reason": "Code quality check spec"}
+{"file": ".trellis\\spec\\app\\lvgl-integration.md", "reason": "Check LVGL object changes remain isolated to DisplayTask"}
+{"file": ".trellis\\spec\\app\\task-model.md", "reason": "Check DisplayTask ownership remains clear after UI-only changes"}
+{"file": ".trellis\\spec\\app\\display-flow.md", "reason": "Check page flow and screen behavior stay app-owned"}

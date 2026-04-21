@@ -5,11 +5,11 @@
 #include <freertos/task.h>
 #include <freertos/timers.h>
 
-#include "app_display.h"
 #include "app_events.h"
 #include "button_core.h"
 #include "bsp_pmu.h"
 #include "bsp_rtc.h"
+#include "display/display_contracts.h"
 
 namespace twatch::app {
 

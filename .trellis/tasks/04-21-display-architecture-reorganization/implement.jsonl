@@ -1,0 +1,6 @@
+{"file": ".trellis/workflow.md", "reason": "Project workflow and conventions"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend development guide"}
+{"file": ".trellis\\spec\\app\\message-event-contracts.md", "reason": "Display-facing contract and queue boundary rules"}
+{"file": ".trellis\\spec\\app\\display-flow.md", "reason": "Display page ownership and screen-flow rules"}
+{"file": ".trellis\\spec\\app\\lvgl-integration.md", "reason": "LVGL object lifecycle and task affinity rules"}
+{"file": ".trellis\\spec\\guides\\code-reuse-thinking-guide.md", "reason": "Avoid re-embedding gesture and screen helpers in multiple files"}

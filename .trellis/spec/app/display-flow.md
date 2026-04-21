@@ -55,7 +55,9 @@ not by app event routing or LVGL task ownership.
 Relevant display-side entry point:
 
 ```cpp
-bool app_display_notify_touch_interrupt(uint32_t tick, uint32_t level);
+namespace twatch::app::display {
+bool notify_touch_interrupt(uint32_t tick, uint32_t level);
+}
 ```
 
 Relevant UI action emitted back to app:

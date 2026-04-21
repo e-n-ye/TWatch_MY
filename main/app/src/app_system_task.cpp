@@ -5,10 +5,10 @@
 #include <esp_system.h>
 #include <esp_log.h>
 
-#include "app_display.h"
 #include "bsp_board.h"
 #include "bsp_pmu.h"
 #include "calendar_utils.h"
+#include "display/display_facade.h"
 
 namespace {
 
@@ -360,7 +360,7 @@ void SystemTask::publish_pmu_display_summary(const char* reason) {
 
   last_display_power_summary_ = summary;
   display_power_summary_valid_ = true;
-  if (!app_display_update_power_summary(summary, reason)) {
+  if (!display::update_power_summary(summary, reason)) {
     ESP_LOGW(kLogTag, "failed to publish power summary to display: reason=%s", reason);
   }
 }
@@ -451,7 +451,7 @@ void SystemTask::publish_rtc_display_summary(const char* reason) {
 
   last_display_time_summary_ = summary;
   display_time_summary_valid_ = true;
-  if (!app_display_update_time_summary(summary, reason)) {
+  if (!display::update_time_summary(summary, reason)) {
     ESP_LOGW(kLogTag, "failed to publish time summary to display: reason=%s", reason);
   }
 }
@@ -504,7 +504,7 @@ void SystemTask::wake_to_watchface(const char* reason) {
   foreground_screen_ = ForegroundScreen::Watchface;
   bsp::board_backlight_set(true);
   set_power_state(SystemPowerState::Running, reason);
-  app_display_show_watchface(reason);
+  display::show_watchface(reason);
   ESP_LOGI(kLogTag, "wake to watchface: reason=%s", reason);
 }
 
@@ -513,7 +513,7 @@ void SystemTask::sleep_from_watchface(const char* reason) {
   bsp::board_backlight_set(false);
   set_power_state(SystemPowerState::Sleeping, reason);
   foreground_screen_ = ForegroundScreen::Watchface;
-  app_display_note_sleep(reason);
+  display::show_screen_off(reason);
   ESP_LOGI(kLogTag, "enter sleep: reason=%s", reason);
 }
 
@@ -523,7 +523,7 @@ void SystemTask::return_to_watchface_from_foreground(const char* reason) {
     bsp::board_backlight_set(true);
   }
   set_power_state(SystemPowerState::Running, reason);
-  app_display_show_watchface(reason);
+  display::show_watchface(reason);
   ESP_LOGI(kLogTag, "return to watchface: reason=%s", reason);
 }
 
@@ -538,7 +538,7 @@ void SystemTask::enter_power_menu(const char* reason) {
     bsp::board_backlight_set(true);
   }
   set_power_state(SystemPowerState::Running, reason);
-  app_display_show_power_menu(reason);
+  display::show_power_menu(reason);
   ESP_LOGI(kLogTag, "enter power menu: reason=%s", reason);
 }
 
@@ -553,7 +553,7 @@ void SystemTask::enter_settings(const char* reason) {
     bsp::board_backlight_set(true);
   }
   set_power_state(SystemPowerState::Running, reason);
-  app_display_show_settings(reason);
+  display::show_settings(reason);
   ESP_LOGI(kLogTag, "enter settings: reason=%s", reason);
 }
 
@@ -562,7 +562,7 @@ void SystemTask::execute_restart_action(const char* reason) {
   foreground_screen_ = ForegroundScreen::Watchface;
   set_power_state(SystemPowerState::GoingToSleep, reason);
   bsp::board_backlight_set(false);
-  app_display_note_sleep(reason);
+  display::show_screen_off(reason);
   vTaskDelay(kPowerActionFlushDelayTicks);
   esp_restart();
 }
@@ -572,7 +572,7 @@ void SystemTask::execute_power_off_action(const char* reason) {
   foreground_screen_ = ForegroundScreen::Watchface;
   set_power_state(SystemPowerState::GoingToSleep, reason);
   bsp::board_backlight_set(false);
-  app_display_note_sleep(reason);
+  display::show_screen_off(reason);
   vTaskDelay(kPowerActionFlushDelayTicks);
 
   if (bsp::pmu_shutdown()) {
@@ -584,7 +584,7 @@ void SystemTask::execute_power_off_action(const char* reason) {
 
   set_power_state(SystemPowerState::Running, "power_off_failed");
   bsp::board_backlight_set(true);
-  app_display_show_power_menu("power_off_failed");
+  display::show_power_menu("power_off_failed");
 }
 
 void SystemTask::execute_rtc_set_request(uint32_t value, const char* reason) {
@@ -593,7 +593,7 @@ void SystemTask::execute_rtc_set_request(uint32_t value, const char* reason) {
     ESP_LOGW(kLogTag, "reject rtc set request: reason=%s raw=0x%08lx",
              reason,
              static_cast<unsigned long>(value));
-    app_display_notify_rtc_set_failed("rtc_invalid");
+    display::notify_rtc_set_failed("rtc_invalid");
     return;
   }
 
@@ -608,14 +608,14 @@ void SystemTask::execute_rtc_set_request(uint32_t value, const char* reason) {
 
   if (!bsp::rtc_write_time(requested_time)) {
     ESP_LOGW(kLogTag, "rtc write failed: reason=%s", reason);
-    app_display_notify_rtc_set_failed("rtc_write_failed");
+    display::notify_rtc_set_failed("rtc_write_failed");
     return;
   }
 
   bsp::RtcDateTime verified_time {};
   if (!bsp::rtc_read_time(&verified_time) || !rtc_set_verify_match(requested_time, verified_time)) {
     ESP_LOGW(kLogTag, "rtc verify failed: reason=%s", reason);
-    app_display_notify_rtc_set_failed("rtc_verify_failed");
+    display::notify_rtc_set_failed("rtc_verify_failed");
     return;
   }
 
@@ -679,7 +679,7 @@ void SystemTask::run() {
         set_power_state(SystemPowerState::Running, "boot_complete");
         foreground_screen_ = ForegroundScreen::Watchface;
         bsp::board_backlight_set(true);
-        app_display_show_watchface("boot_complete");
+        display::show_watchface("boot_complete");
         refresh_pmu_power_status("boot_complete");
         start_rtc_poll_timer();
         refresh_rtc_time("boot_complete");
@@ -708,7 +708,7 @@ void SystemTask::run() {
         break;
       case SystemMessage::TouchInterruptDetected:
         if (power_state_ != SystemPowerState::Sleeping) {
-          if (!app_display_notify_touch_interrupt(event.tick, event.value)) {
+          if (!display::notify_touch_interrupt(event.tick, event.value)) {
             ESP_LOGW(kLogTag, "failed to forward touch interrupt to display task");
           }
         }
