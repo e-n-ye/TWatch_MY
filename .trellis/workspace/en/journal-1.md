@@ -316,3 +316,62 @@ Completed the DRV2605 haptics BSP MVP and refined it into semantic UI haptics wi
 ### Next Steps
 
 - None - task complete
+
+
+## Session 6: BMA423 TTGO Bring-Up Checkpoint
+
+**Date**: 2026-04-21
+**Task**: BMA423 TTGO Bring-Up Checkpoint
+**Branch**: `master`
+
+### Summary
+
+(Add summary)
+
+### Main Changes
+
+## Outcome
+- Built a TTGO-style BMA423 bring-up checkpoint around the existing BSP API.
+- Confirmed real cold-start state, TTGO blob upload, TTGO-style feature-page writes, and step-counter IRQ mapping.
+- Confirmed the issue remains unresolved: the pedometer output path stays dead on hardware.
+
+## Key Technical Findings
+- `pre_config_blob` now shows a true uninitialized state before upload: internal status `0x00` and zeroed feature window.
+- Bring-up now logs `feature engine upload in TTGO order: internal=0x00`, then reaches ASIC initialized state `0x01`.
+- During `enable_step_counter_irq`, configuration facts are correct: `map=[0x02 0x00 0x00]`, `step=[0x01 0xb8]`, `step_en=1`, `step_det=1`, `activity_en=1`.
+- Despite correct config-side state, output-side facts remain dead on device: `INT_STAT_0/1=[0x00 0x00]`, `STEP_CNT_OUT_0..3=[0x00 0x00 0x00 0x00]`, and app-side `step_count=0` through repeated validation polls.
+
+## Code Changes
+- Added a dedicated `bsp_bma423` module with TTGO-oriented feature-page handling and debug instrumentation.
+- Switched the vendored Bosch `bma423_config_file[]` body to include the TTGO blob.
+- Added `ttgo_bma423_blob.inc` extracted from the TTGO T-Watch S3 library.
+- Refined feature-window read/write handling so TTGO-style 2/4/64-byte writes are preserved for any-motion and full feature-page updates.
+
+## Validation
+- `idf.py -B build_codex_bma423 build` passed.
+- On-device logs proved the configuration path is now self-consistent, but did not produce real step IRQs or step counts.
+
+## Next Session Direction
+- Do not spend more time on manual walking tests against this checkpoint.
+- Start from this commit and either:
+  1. port the TTGO `SensorBMA423` minimal helper chain even more literally into BSP, or
+  2. pivot the validation signal away from pedometer to another TTGO-backed feature IRQ to prove whether the chip can emit any real feature interrupt on this board.
+
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `a470be5` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
