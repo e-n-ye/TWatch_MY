@@ -173,3 +173,71 @@ Completed the RTC milestone for T-Watch S3 with both read-path wiring and manual
 ### Next Steps
 
 - None - task complete
+
+
+## Session 4: RTC Settings UI Polish And Display Architecture Reorganization
+
+**Date**: 2026-04-21
+**Task**: RTC Settings UI Polish And Display Architecture Reorganization
+**Branch**: `master`
+
+### Summary
+
+Completed the RTC settings UI polish, display architecture split, and display facade rename with successful on-device regression verification.
+
+### Main Changes
+
+| Area | Description |
+|------|-------------|
+| RTC settings UI | Reworked the RTC settings page to use tap-to-open popup roller editors, keep only Save/Cancel actions, improve spacing, and block edge-back while the picker modal is open. |
+| Display architecture | Split the old monolithic display implementation into `DisplayApp`, `ScreenManager`, `Screen`, per-screen classes, and a reusable edge-back gesture module while preserving the verified runtime behavior. |
+| Display contract | Extracted display-facing contracts and reduced UI-to-system coupling to explicit `UiActionRequested` and `RtcSetRequested` message paths. |
+| Naming cleanup | Replaced the legacy `app_display_*` facade with `twatch::app::display` facade functions and unified display-internal API naming to snake_case. |
+| Validation | Verified with repeated ESP-IDF builds plus human on-device testing covering watchface, power menu, settings popup interaction, RTC save/cancel flow, and shared edge-swipe feedback. |
+
+**Completed Tasks**:
+- `04-21-display-architecture-reorganization`
+- `04-21-rtc-settings-ui-polish`
+
+**Key Files**:
+- `main/app/include/display/display_contracts.h`
+- `main/app/include/display/display_facade.h`
+- `main/app/include/display/display_app.h`
+- `main/app/include/display/screen.h`
+- `main/app/include/display/screen_manager.h`
+- `main/app/include/display/gestures/edge_back_gesture.h`
+- `main/app/include/display/screens/settings_screen.h`
+- `main/app/src/display/display_app.cpp`
+- `main/app/src/display/display_facade.cpp`
+- `main/app/src/display/screen_manager.cpp`
+- `main/app/src/display/gestures/edge_back_gesture.cpp`
+- `main/app/src/display/screens/watchface_screen.cpp`
+- `main/app/src/display/screens/power_menu_screen.cpp`
+- `main/app/src/display/screens/settings_screen.cpp`
+- `main/app/src/display/screens/screen_off_screen.cpp`
+- `main/app/src/app_system.cpp`
+- `main/app/src/app_system_task.cpp`
+- `main/CMakeLists.txt`
+- `.trellis/spec/app/display-flow.md`
+- `.trellis/spec/app/message-event-contracts.md`
+
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `d977f93` | (see git log) |
+| `f19f5c0` | (see git log) |
+
+### Testing
+
+- [OK] `idf.py build`
+- [OK] Human hardware testing confirmed watchface refresh, power menu actions, settings popup roller interaction, RTC save/cancel flow, and shared left-edge swipe-back feedback with no abnormal behavior.
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
