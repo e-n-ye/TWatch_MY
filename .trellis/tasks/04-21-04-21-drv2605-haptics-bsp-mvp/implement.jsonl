@@ -1,0 +1,5 @@
+{"file": ".trellis/workflow.md", "reason": "Project workflow and conventions"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend development guide"}
+{"file": ".trellis/spec/bsp/driver-boundaries.md", "reason": "BSP module boundary rules for a new haptics driver"}
+{"file": ".trellis/spec/bsp/bus-gatekeeper.md", "reason": "DRV2605 should reuse the shared I2C gatekeeper"}
+{"file": "main/bsp/src/bsp_pmu.cpp", "reason": "Reference for PMU rail control and BSP device initialization sequencing"}

@@ -17,6 +17,7 @@
 namespace {
 
 using twatch::app::SystemEvent;
+using twatch::app::encode_haptic_pattern;
 using twatch::app::SystemMessage;
 using twatch::app::encode_ui_action;
 
@@ -153,6 +154,15 @@ bool DisplayApp::post_ui_action(twatch::app::UiAction action) {
       SystemMessage::UiActionRequested,
       static_cast<uint32_t>(xTaskGetTickCount()),
       encode_ui_action(action),
+  };
+  return twatch::app::system_task().post(event, pdMS_TO_TICKS(10));
+}
+
+bool DisplayApp::post_haptic_request(twatch::app::HapticPattern pattern) {
+  const SystemEvent event {
+      SystemMessage::HapticRequested,
+      static_cast<uint32_t>(xTaskGetTickCount()),
+      encode_haptic_pattern(pattern),
   };
   return twatch::app::system_task().post(event, pdMS_TO_TICKS(10));
 }

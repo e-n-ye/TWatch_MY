@@ -26,6 +26,7 @@ class ScreenActions {
  public:
   virtual ~ScreenActions() = default;
   virtual bool post_ui_action(twatch::app::UiAction action) = 0;
+  virtual bool post_haptic_request(twatch::app::HapticPattern pattern) = 0;
   virtual bool post_rtc_set_request(uint16_t year,
                                     uint8_t month,
                                     uint8_t day,

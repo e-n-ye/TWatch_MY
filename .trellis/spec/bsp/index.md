@@ -18,6 +18,7 @@ Relevant docs in this layer:
 
 - [Directory Structure](./directory-structure.md)
 - [Driver Boundaries](./driver-boundaries.md)
+- [DRV2605 Haptics Driver](./haptics-driver.md)
 - [Bus Gatekeeper](./bus-gatekeeper.md)
 - [ISR Routing](./isr-routing.md)
 - [ESP-IDF Adapter Rules](./esp-idf-adapter-rules.md)

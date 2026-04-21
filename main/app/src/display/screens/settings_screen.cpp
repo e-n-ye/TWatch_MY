@@ -292,6 +292,10 @@ bool SettingsScreen::ensure_created() {
   lv_obj_set_style_text_color(picker_value_roller_, lv_color_hex(0x0F172A), LV_PART_SELECTED);
   lv_obj_set_style_radius(picker_value_roller_, 10, LV_PART_SELECTED);
   lv_roller_set_options(picker_value_roller_, "2026", LV_ROLLER_MODE_NORMAL);
+  lv_obj_add_event_cb(picker_value_roller_,
+                      &SettingsScreen::PickerRollerEventCb,
+                      LV_EVENT_VALUE_CHANGED,
+                      this);
 
   const struct {
     const char* text;
@@ -391,6 +395,12 @@ void SettingsScreen::ButtonEventCb(lv_event_t* event) {
     return;
   }
 
+  if (!self->actions_.post_haptic_request(twatch::app::HapticPattern::TouchClick)) {
+    ESP_LOGW(kLogTag,
+             "failed to post haptic request: pattern=%u",
+             static_cast<unsigned>(twatch::app::HapticPattern::TouchClick));
+  }
+
   const auto action = static_cast<SettingsControlAction>(
       reinterpret_cast<uintptr_t>(lv_obj_get_user_data(button)));
   self->HandleAction(action);
@@ -409,6 +419,12 @@ void SettingsScreen::FieldEventCb(lv_event_t* event) {
   lv_obj_t* field_box = lv_event_get_current_target_obj(event);
   if (field_box == nullptr) {
     return;
+  }
+
+  if (!self->actions_.post_haptic_request(twatch::app::HapticPattern::TouchClick)) {
+    ESP_LOGW(kLogTag,
+             "failed to post haptic request: pattern=%u",
+             static_cast<unsigned>(twatch::app::HapticPattern::TouchClick));
   }
 
   const auto field = static_cast<EditableTimeField>(
@@ -431,9 +447,32 @@ void SettingsScreen::PickerButtonEventCb(lv_event_t* event) {
     return;
   }
 
+  if (!self->actions_.post_haptic_request(twatch::app::HapticPattern::TouchClick)) {
+    ESP_LOGW(kLogTag,
+             "failed to post haptic request: pattern=%u",
+             static_cast<unsigned>(twatch::app::HapticPattern::TouchClick));
+  }
+
   const auto action = static_cast<SettingsPickerAction>(
       reinterpret_cast<uintptr_t>(lv_obj_get_user_data(button)));
   self->HandlePickerAction(action);
+}
+
+void SettingsScreen::PickerRollerEventCb(lv_event_t* event) {
+  if (lv_event_get_code(event) != LV_EVENT_VALUE_CHANGED) {
+    return;
+  }
+
+  auto* self = static_cast<SettingsScreen*>(lv_event_get_user_data(event));
+  if (self == nullptr || self->suppress_picker_value_haptic_) {
+    return;
+  }
+
+  if (!self->actions_.post_haptic_request(twatch::app::HapticPattern::TouchClick)) {
+    ESP_LOGW(kLogTag,
+             "failed to post haptic request: pattern=%u",
+             static_cast<unsigned>(twatch::app::HapticPattern::TouchClick));
+  }
 }
 
 const char* SettingsScreen::EditableTimeFieldName(EditableTimeField field) {
@@ -621,8 +660,10 @@ void SettingsScreen::RefreshPicker() {
   }
   const uint16_t selected_index = static_cast<uint16_t>(selected_value - min_value);
 
+  suppress_picker_value_haptic_ = true;
   lv_roller_set_options(picker_value_roller_, options_buffer, LV_ROLLER_MODE_NORMAL);
   lv_roller_set_selected(picker_value_roller_, selected_index, LV_ANIM_OFF);
+  suppress_picker_value_haptic_ = false;
 }
 
 void SettingsScreen::ShowPicker(EditableTimeField field) {

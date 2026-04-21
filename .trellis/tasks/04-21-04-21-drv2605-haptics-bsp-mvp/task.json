@@ -1,0 +1,53 @@
+{
+  "id": "04-21-drv2605-haptics-bsp-mvp",
+  "name": "04-21-drv2605-haptics-bsp-mvp",
+  "title": "DRV2605 haptics BSP MVP",
+  "description": "Implement the next BSP hardware milestone after RTC by adding a minimal DRV2605 haptics driver and app-facing trigger path.",
+  "status": "planning",
+  "dev_type": "frontend",
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "en",
+  "assignee": "en",
+  "createdAt": "2026-04-21",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "master",
+  "worktree_path": null,
+  "current_phase": 0,
+  "next_action": [
+    {
+      "phase": 1,
+      "action": "brainstorm"
+    },
+    {
+      "phase": 2,
+      "action": "research"
+    },
+    {
+      "phase": 3,
+      "action": "implement"
+    },
+    {
+      "phase": 4,
+      "action": "check"
+    },
+    {
+      "phase": 5,
+      "action": "update-spec"
+    },
+    {
+      "phase": 6,
+      "action": "record-session"
+    }
+  ],
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": "04-20-next-bsp-hardware-driver-milestone",
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}

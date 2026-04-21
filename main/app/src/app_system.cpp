@@ -8,6 +8,7 @@
 #include "app_system_task.h"
 #include "bsp_board.h"
 #include "bsp_bus_i2c.h"
+#include "bsp_drv2605.h"
 #include "bsp_isr.h"
 #include "bsp_pmu.h"
 #include "bsp_rtc.h"
@@ -76,6 +77,16 @@ void app_system_start() {
   const auto pmu_status = bsp::pmu_init();
   if (pmu_status != bsp::PmuInitStatus::Ok) {
     ESP_LOGE(kLogTag, "pmu init failed: status=%u", static_cast<unsigned>(pmu_status));
+  }
+
+  if (pmu_status == bsp::PmuInitStatus::Ok &&
+      !bsp::pmu_set_drv2605_power_enabled(true)) {
+    ESP_LOGE(kLogTag, "drv2605 rail enable failed");
+  }
+
+  const auto drv2605_status = bsp::drv2605_init();
+  if (drv2605_status != bsp::Drv2605InitStatus::Ok) {
+    ESP_LOGE(kLogTag, "drv2605 init failed: status=%u", static_cast<unsigned>(drv2605_status));
   }
 
   const auto rtc_status = bsp::rtc_init();

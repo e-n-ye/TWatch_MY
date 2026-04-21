@@ -69,6 +69,7 @@ bool pmu_read_power_status(PmuPowerStatus* status);
 bool pmu_read_irq_status(PmuIrqStatus* status);
 bool pmu_read_debug_snapshot(PmuDebugSnapshot* snapshot);
 bool pmu_clear_irq_status();
+bool pmu_set_drv2605_power_enabled(bool enabled);
 bool pmu_shutdown();
 
 }  // namespace twatch::bsp

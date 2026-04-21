@@ -133,6 +133,14 @@ void PowerMenuScreen::ButtonEventCb(lv_event_t* event) {
 
   const auto action = static_cast<twatch::app::UiAction>(
       reinterpret_cast<uintptr_t>(lv_obj_get_user_data(button)));
+
+  if (action != twatch::app::UiAction::PowerMenuPowerOff &&
+      !self->actions_.post_haptic_request(twatch::app::HapticPattern::TouchClick)) {
+    ESP_LOGW(kLogTag,
+             "failed to post haptic request: pattern=%u",
+             static_cast<unsigned>(twatch::app::HapticPattern::TouchClick));
+  }
+
   if (!self->actions_.post_ui_action(action)) {
     ESP_LOGW(kLogTag, "failed to post ui action: action=%u", static_cast<unsigned>(action));
   }

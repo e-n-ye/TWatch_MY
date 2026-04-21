@@ -54,6 +54,7 @@ class SettingsScreen : public Screen {
   static void ButtonEventCb(lv_event_t* event);
   static void FieldEventCb(lv_event_t* event);
   static void PickerButtonEventCb(lv_event_t* event);
+  static void PickerRollerEventCb(lv_event_t* event);
 
   static const char* EditableTimeFieldName(EditableTimeField field);
   static int EditableTimeFieldIndex(EditableTimeField field);
@@ -82,6 +83,7 @@ class SettingsScreen : public Screen {
   lv_obj_t* picker_panel_ = nullptr;
   lv_obj_t* picker_title_label_ = nullptr;
   lv_obj_t* picker_value_roller_ = nullptr;
+  bool suppress_picker_value_haptic_ = false;
   bool time_summary_valid_ = false;
   twatch::app::DisplayTimeSummary time_summary_ {};
   EditableTimeState settings_time_ {2026U, 1U, 1U, 0U, 0U, EditableTimeField::Year, false};

@@ -40,6 +40,7 @@ class SystemTask {
   void execute_power_off_action(const char* reason);
   void execute_rtc_set_request(uint32_t value, const char* reason);
   void handle_button_action(ButtonSource source, ButtonAction action);
+  void play_haptic_pattern(HapticPattern pattern, const char* reason);
   void log_pmu_debug_snapshot(const char* reason);
   bool effective_battery_present() const;
   void publish_pmu_display_summary(const char* reason);

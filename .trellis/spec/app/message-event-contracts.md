@@ -372,3 +372,99 @@ bool pmu_shutdown();
 - tapping `Restart` logs the UI request and the restart execution path, then the board reboots
 - tapping `Power Off` logs the UI request and the PMU shutdown request, then the board powers down
 - tapping `Cancel` still returns to watchface without rebooting or powering down
+
+## Scenario: Semantic Haptics Request Bridge
+
+### 1. Scope / Trigger
+
+- Trigger: touch button click feedback, edge-swipe commit feedback, or physical-button feedback that needs semantic haptic routing
+- Scope: `DisplayTask -> SystemTask -> bsp_drv2605`
+
+### 2. Signatures
+
+System-side message and payload:
+
+```cpp
+enum class SystemMessage : uint8_t {
+  HapticRequested,
+};
+
+enum class HapticPattern : uint8_t {
+  None = 0,
+  TouchClick = 1,
+  SwipeBack = 2,
+  ButtonShortPress = 3,
+  ButtonLongPress = 4,
+  PowerOff = 5,
+};
+
+constexpr uint32_t encode_haptic_pattern(HapticPattern pattern);
+constexpr HapticPattern decode_haptic_pattern(uint32_t value);
+```
+
+Display action surface:
+
+```cpp
+class ScreenActions {
+ public:
+  virtual bool post_haptic_request(HapticPattern pattern) = 0;
+};
+```
+
+### 3. Contracts
+
+- producer for `HapticRequested`: `DisplayTask` or other app-owned orchestration code
+- consumer for `HapticRequested`: `SystemTask`
+- `HapticRequested.value` carries `encode_haptic_pattern(HapticPattern)`
+- display code may request semantic haptics, but it must not choose raw DRV2605 effect ids
+- `SystemTask` owns the semantic-to-ROM mapping and may also trigger semantic haptics for physical-button flows without going through `DisplayTask`
+- edge-swipe back should emit `HapticRequested(SwipeBack)` before `UiActionRequested(NavigateBack)`
+- touch button callbacks may emit `HapticRequested(TouchClick)` before their UI action or RTC-set request
+- `PowerOff` confirmation haptic belongs in the app-owned shutdown path, not in the power-menu button callback
+
+### 4. Validation & Error Matrix
+
+| Event | Producer | Consumer | Required Meaning | Wrong Meaning |
+|-------|----------|----------|------------------|---------------|
+| `HapticRequested(TouchClick)` | touch button callback | `SystemTask` | generic touch-button click semantic | raw DRV2605 effect id tunneled across tasks |
+| `HapticRequested(SwipeBack)` | edge-back gesture | `SystemTask` | swipe commit feedback | same semantic as settings cancel button |
+| `HapticRequested(PowerOff)` | `SystemTask` local power-off path | `SystemTask` local haptics call | final shutdown confirmation | power-menu screen directly driving BSP |
+
+### 5. Good/Base/Bad Cases
+
+#### Good
+
+- button callbacks and gestures only post semantic requests
+- `SystemTask` centralizes effect selection and logs the chosen pattern
+
+#### Base
+
+- different UI semantics may still reuse the same DRV2605 ROM library and one-shot playback path
+
+#### Bad
+
+- `DisplayTask` hardcoding effect ids like `24` or `47`
+- physical-button code faking a `UiActionRequested` only to get a haptic side effect
+
+### 6. Tests Required
+
+- tapping watchface `Settings` logs `HapticRequested(TouchClick)` before screen transition
+- edge-swipe back logs `HapticRequested(SwipeBack)` before `UiActionRequested(NavigateBack)`
+- PEK short press triggers a distinct haptic from PEK long press
+- power-off path triggers `PowerOff` haptic before `pmu_shutdown()`
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+```cpp
+// display code chooses a raw chip effect id
+bsp::drv2605_play_effect(24);
+```
+
+#### Correct
+
+```cpp
+actions_.post_haptic_request(twatch::app::HapticPattern::TouchClick);
+actions_.post_ui_action(twatch::app::UiAction::OpenSettings);
+```

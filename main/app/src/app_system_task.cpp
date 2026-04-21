@@ -6,6 +6,7 @@
 #include <esp_log.h>
 
 #include "bsp_board.h"
+#include "bsp_drv2605.h"
 #include "bsp_pmu.h"
 #include "calendar_utils.h"
 #include "display/display_facade.h"
@@ -21,6 +22,7 @@ constexpr TickType_t kRtcPollIntervalTicks = pdMS_TO_TICKS(1000);
 constexpr uint32_t kPmuDebugPollModulo = 5;
 constexpr uint16_t kBatteryAbsentMvThreshold = 1000;
 constexpr TickType_t kPowerActionFlushDelayTicks = pdMS_TO_TICKS(80);
+constexpr TickType_t kPowerOffHapticSettleTicks = pdMS_TO_TICKS(350);
 
 const char* button_source_name(twatch::app::ButtonSource source) {
   switch (source) {
@@ -156,6 +158,40 @@ const char* ui_action_name(twatch::app::UiAction action) {
       return "open_settings";
     default:
       return "none";
+  }
+}
+
+const char* haptic_pattern_name(twatch::app::HapticPattern pattern) {
+  switch (pattern) {
+    case twatch::app::HapticPattern::TouchClick:
+      return "touch_click";
+    case twatch::app::HapticPattern::SwipeBack:
+      return "swipe_back";
+    case twatch::app::HapticPattern::ButtonShortPress:
+      return "button_short_press";
+    case twatch::app::HapticPattern::ButtonLongPress:
+      return "button_long_press";
+    case twatch::app::HapticPattern::PowerOff:
+      return "power_off";
+    default:
+      return "none";
+  }
+}
+
+uint8_t haptic_pattern_effect_id(twatch::app::HapticPattern pattern) {
+  switch (pattern) {
+    case twatch::app::HapticPattern::TouchClick:
+      return 24U;   // Sharp Tick 1 - 100%
+    case twatch::app::HapticPattern::SwipeBack:
+      return 11U;   // Double Click 1 - 60%
+    case twatch::app::HapticPattern::ButtonShortPress:
+      return 17U;   // Strong Click 1 - 100%
+    case twatch::app::HapticPattern::ButtonLongPress:
+      return 47U;   // Buzz 1 - 100%
+    case twatch::app::HapticPattern::PowerOff:
+      return 118U;  // Long buzz for stopping - 100%
+    default:
+      return 0U;
   }
 }
 
@@ -306,6 +342,32 @@ void SystemTask::set_power_state(SystemPowerState next_state, const char* reason
            system_power_state_name(next_state),
            reason);
   power_state_ = next_state;
+}
+
+void SystemTask::play_haptic_pattern(HapticPattern pattern, const char* reason) {
+  if (!bsp::drv2605_is_ready()) {
+    return;
+  }
+
+  const uint8_t effect_id = haptic_pattern_effect_id(pattern);
+  if (effect_id == 0U) {
+    return;
+  }
+
+  if (!bsp::drv2605_play_effect(effect_id)) {
+    ESP_LOGW(kLogTag,
+             "failed to trigger haptic: pattern=%s effect=%u reason=%s",
+             haptic_pattern_name(pattern),
+             static_cast<unsigned>(effect_id),
+             reason != nullptr ? reason : "none");
+    return;
+  }
+
+  ESP_LOGI(kLogTag,
+           "haptic requested: pattern=%s effect=%u reason=%s",
+           haptic_pattern_name(pattern),
+           static_cast<unsigned>(effect_id),
+           reason != nullptr ? reason : "none");
 }
 
 void SystemTask::log_pmu_debug_snapshot(const char* reason) {
@@ -573,7 +635,8 @@ void SystemTask::execute_power_off_action(const char* reason) {
   set_power_state(SystemPowerState::GoingToSleep, reason);
   bsp::board_backlight_set(false);
   display::show_screen_off(reason);
-  vTaskDelay(kPowerActionFlushDelayTicks);
+  play_haptic_pattern(HapticPattern::PowerOff, reason);
+  vTaskDelay(kPowerOffHapticSettleTicks);
 
   if (bsp::pmu_shutdown()) {
     vTaskDelay(pdMS_TO_TICKS(500));
@@ -644,6 +707,7 @@ void SystemTask::handle_button_action(ButtonSource source, ButtonAction action) 
 
   switch (action) {
     case ButtonAction::ShortPress:
+      play_haptic_pattern(HapticPattern::ButtonShortPress, "pmu_pek_short_press");
       if (power_state_ == SystemPowerState::Sleeping) {
         wake_to_watchface("pmu_pek_short_press");
       } else if (foreground_screen_ == ForegroundScreen::Watchface) {
@@ -653,6 +717,7 @@ void SystemTask::handle_button_action(ButtonSource source, ButtonAction action) 
       }
       break;
     case ButtonAction::LongPress:
+      play_haptic_pattern(HapticPattern::ButtonLongPress, "pmu_pek_long_press");
       enter_power_menu("pmu_pek_long_press");
       break;
     default:
@@ -691,6 +756,9 @@ void SystemTask::run() {
         break;
       case SystemMessage::RtcSetRequested:
         execute_rtc_set_request(event.value, "rtc_set_requested");
+        break;
+      case SystemMessage::HapticRequested:
+        play_haptic_pattern(decode_haptic_pattern(event.value), "display_haptic_request");
         break;
       case SystemMessage::WakeRequest:
         set_power_state(SystemPowerState::Waking, "wake_request");

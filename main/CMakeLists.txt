@@ -13,6 +13,7 @@ set(main_srcs
     "app/src/app_system_task.cpp"
     "bsp/src/bsp_board.cpp"
     "bsp/src/bsp_bus_i2c.cpp"
+    "bsp/src/bsp_drv2605.cpp"
     "bsp/src/bsp_isr.cpp"
     "bsp/src/bsp_lcd.cpp"
     "bsp/src/bsp_pmu.cpp"

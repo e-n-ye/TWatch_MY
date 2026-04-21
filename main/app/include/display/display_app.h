@@ -25,6 +25,7 @@ class DisplayApp : public ScreenRuntime, public ScreenActions {
 
   void prepare_screen_load(lv_obj_t* root) override;
   bool post_ui_action(twatch::app::UiAction action) override;
+  bool post_haptic_request(twatch::app::HapticPattern pattern) override;
   bool post_rtc_set_request(uint16_t year,
                             uint8_t month,
                             uint8_t day,

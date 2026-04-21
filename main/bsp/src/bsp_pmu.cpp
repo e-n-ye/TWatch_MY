@@ -24,6 +24,8 @@ constexpr uint8_t kRegIrqStatus1 = 0x48;
 constexpr uint8_t kRegIrqStatus2 = 0x49;
 constexpr uint8_t kRegIrqStatus3 = 0x4A;
 constexpr uint8_t kRegBatteryDetectCtrl = 0x68;
+constexpr uint8_t kRegLdoOnOffControl0 = 0x90;
+constexpr uint8_t kRegBldo2Voltage = 0x97;
 constexpr uint8_t kRegBatteryPercent = 0xA4;
 constexpr uint8_t kRegBatteryVoltageHigh = 0x34;
 constexpr uint8_t kRegBatteryVoltageLow = 0x35;
@@ -48,6 +50,7 @@ constexpr uint8_t kMaskAdcTsPin = 1U << 1;
 constexpr uint8_t kMaskAdcVbusVoltage = 1U << 2;
 constexpr uint8_t kMaskAdcSystemVoltage = 1U << 3;
 constexpr uint8_t kMaskBatteryDetectEnable = 1U << 0;
+constexpr uint8_t kMaskBldo2Enable = 1U << 5;
 
 constexpr uint8_t kIrqMaskButtonReleased = 1U << 0;
 constexpr uint8_t kIrqMaskButtonPressed = 1U << 1;
@@ -66,6 +69,7 @@ constexpr uint8_t kIrqMaskEnable2 = kIrqMaskButtonReleased |
                                     kIrqMaskVbusRemoved |
                                     kIrqMaskVbusInserted;
 constexpr uint8_t kIrqMaskEnable3 = 0x00U;
+constexpr uint8_t kBldo2Voltage3300MvCode = 0x1CU;
 
 constexpr uint32_t kTimeoutMs = 100;
 
@@ -357,6 +361,23 @@ bool pmu_clear_irq_status() {
   return write_register(kRegIrqStatus1, 0xFFU) &&
          write_register(kRegIrqStatus2, 0xFFU) &&
          write_register(kRegIrqStatus3, 0xFFU);
+}
+
+bool pmu_set_drv2605_power_enabled(bool enabled) {
+  if (enabled && !write_register(kRegBldo2Voltage, kBldo2Voltage3300MvCode)) {
+    ESP_LOGE(kLogTag, "failed to configure drv2605 rail voltage");
+    return false;
+  }
+
+  if (!update_register_bits(kRegLdoOnOffControl0,
+                            kMaskBldo2Enable,
+                            enabled ? kMaskBldo2Enable : 0U)) {
+    ESP_LOGE(kLogTag, "failed to %s drv2605 rail", enabled ? "enable" : "disable");
+    return false;
+  }
+
+  ESP_LOGI(kLogTag, "drv2605 rail %s: bldo2=3300mV", enabled ? "enabled" : "disabled");
+  return true;
 }
 
 bool pmu_shutdown() {

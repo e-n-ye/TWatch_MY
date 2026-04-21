@@ -64,6 +64,12 @@ bool EdgeBackGesture::handle(Screen* screen,
     reset();
 
     if (should_commit) {
+      if (!actions_.post_haptic_request(twatch::app::HapticPattern::SwipeBack)) {
+        ESP_LOGW(kLogTag,
+                 "failed to post haptic request: pattern=%u",
+                 static_cast<unsigned>(twatch::app::HapticPattern::SwipeBack));
+      }
+
       if (!actions_.post_ui_action(twatch::app::UiAction::NavigateBack)) {
         ESP_LOGW(kLogTag,
                  "failed to post ui action: action=%u",

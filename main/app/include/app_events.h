@@ -8,6 +8,7 @@ enum class SystemMessage : uint8_t {
   BootCompleted,
   RtcPollRequested,
   RtcSetRequested,
+  HapticRequested,
   WakeRequest,
   SleepRequest,
   SleepEntered,
@@ -55,6 +56,15 @@ enum class UiAction : uint8_t {
   OpenSettings = 5,
 };
 
+enum class HapticPattern : uint8_t {
+  None = 0,
+  TouchClick = 1,
+  SwipeBack = 2,
+  ButtonShortPress = 3,
+  ButtonLongPress = 4,
+  PowerOff = 5,
+};
+
 constexpr uint16_t kRtcSetYearBase = 2020U;
 constexpr uint16_t kRtcSetYearMax = 2147U;
 
@@ -76,6 +86,14 @@ constexpr uint32_t encode_ui_action(UiAction action) {
 
 constexpr UiAction decode_ui_action(uint32_t value) {
   return static_cast<UiAction>(value & 0xFFU);
+}
+
+constexpr uint32_t encode_haptic_pattern(HapticPattern pattern) {
+  return static_cast<uint32_t>(pattern);
+}
+
+constexpr HapticPattern decode_haptic_pattern(uint32_t value) {
+  return static_cast<HapticPattern>(value & 0xFFU);
 }
 
 constexpr uint32_t encode_rtc_set_request_value(uint16_t year,
