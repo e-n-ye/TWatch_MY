@@ -241,3 +241,78 @@ Completed the RTC settings UI polish, display architecture split, and display fa
 ### Next Steps
 
 - None - task complete
+
+
+## Session 5: DRV2605 Semantic Haptics And Settings Roller Feedback
+
+**Date**: 2026-04-21
+**Task**: DRV2605 Semantic Haptics And Settings Roller Feedback
+**Branch**: `master`
+
+### Summary
+
+(Add summary)
+
+### Main Changes
+
+## Summary
+
+Completed the DRV2605 haptics BSP MVP and refined it into semantic UI haptics with distinct feedback for touch, swipe-back, physical buttons, power-off confirmation, and settings roller value changes.
+
+| Area | Outcome |
+|------|---------|
+| BSP | Added `bsp_drv2605` for shared-I2C DRV2605 probe/init/playback and added `pmu_set_drv2605_power_enabled()` for the BLDO2 rail. |
+| App contract | Added `HapticPattern` plus `HapticRequested` so display/UI code posts semantic haptic requests instead of raw effect IDs. |
+| System orchestration | Centralized semantic-to-ROM mapping in `SystemTask` and kept display code decoupled from DRV2605 hardware details. |
+| UX tuning | Tuned distinct feedback for touch click, swipe-back, PEK short press, PEK long press, power-off confirmation, and settings picker roller value changes. |
+| Validation | `idf.py build` passed after both the initial DRV2605 integration and the semantic/roller follow-up refinement. |
+
+## Human-Tested Results
+
+- Human verified the semantic haptic behavior on hardware and reported the overall result as satisfactory.
+- The settings picker roller now emits a short feedback pulse on each value change while avoiding false triggers during programmatic selection updates.
+- The other haptic effects were explicitly accepted as satisfactory before the final finish-work review.
+
+## Key Files
+
+- `main/bsp/include/bsp_drv2605.h`
+- `main/bsp/src/bsp_drv2605.cpp`
+- `main/bsp/include/bsp_pmu.h`
+- `main/bsp/src/bsp_pmu.cpp`
+- `main/app/include/app_events.h`
+- `main/app/src/app_system.cpp`
+- `main/app/src/app_system_task.cpp`
+- `main/app/include/display/screen.h`
+- `main/app/include/display/display_app.h`
+- `main/app/src/display/display_app.cpp`
+- `main/app/src/display/gestures/edge_back_gesture.cpp`
+- `main/app/src/display/screens/watchface_screen.cpp`
+- `main/app/src/display/screens/power_menu_screen.cpp`
+- `main/app/include/display/screens/settings_screen.h`
+- `main/app/src/display/screens/settings_screen.cpp`
+- `.trellis/spec/bsp/haptics-driver.md`
+- `.trellis/spec/app/message-event-contracts.md`
+
+## Follow-up Notes
+
+- Parent task `04-20-next-bsp-hardware-driver-milestone` remains active for the next BSP hardware wave.
+- The current DRV2605 mapping uses one-shot ROM effects under the ERM configuration; future work can further tune effect IDs if later hardware feedback suggests better matches.
+
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `849b7436761bf243eb26acf6e598cc18f5174b0f` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete

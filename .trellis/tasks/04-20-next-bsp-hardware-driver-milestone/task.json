@@ -45,9 +45,7 @@
   "commit": null,
   "pr_url": null,
   "subtasks": [],
-  "children": [
-    "04-21-04-21-drv2605-haptics-bsp-mvp"
-  ],
+  "children": [],
   "parent": null,
   "relatedFiles": [],
   "notes": "",
