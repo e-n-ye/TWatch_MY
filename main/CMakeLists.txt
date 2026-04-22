@@ -12,6 +12,9 @@ set(main_srcs
     "app/src/app_system.cpp"
     "app/src/app_system_task.cpp"
     "bsp/src/bsp_board.cpp"
+    "bsp/src/bsp_bma423.cpp"
+    "bsp/third_party/bosch_bma4/bma4.c"
+    "bsp/third_party/bosch_bma4/bma423.c"
     "bsp/src/bsp_bus_i2c.cpp"
     "bsp/src/bsp_drv2605.cpp"
     "bsp/src/bsp_isr.cpp"
@@ -28,6 +31,7 @@ idf_component_register(
         "."
         "app/include"
         "bsp/include"
+        "bsp/third_party/bosch_bma4"
         "components/include"
         "utils/include"
     REQUIRES

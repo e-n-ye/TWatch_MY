@@ -45,7 +45,9 @@
   "commit": null,
   "pr_url": null,
   "subtasks": [],
-  "children": [],
+  "children": [
+    "04-21-04-21-bma423-motion-bsp-mvp"
+  ],
   "parent": null,
   "relatedFiles": [],
   "notes": "",

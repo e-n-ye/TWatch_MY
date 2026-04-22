@@ -3,6 +3,7 @@
 #include <cstdint>
 
 #include <freertos/FreeRTOS.h>
+#include <driver/gpio.h>
 
 namespace twatch::bsp {
 

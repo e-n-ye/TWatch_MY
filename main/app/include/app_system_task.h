@@ -48,6 +48,7 @@ class SystemTask {
   bool start_rtc_poll_timer();
   void publish_rtc_display_summary(const char* reason);
   void refresh_rtc_time(const char* reason);
+  void handle_motion_interrupt(uint32_t gpio_level, const char* reason);
   void run();
 
   QueueHandle_t queue_ = nullptr;

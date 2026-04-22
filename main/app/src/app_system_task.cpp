@@ -2,10 +2,11 @@
 
 #include <cstdio>
 
-#include <esp_system.h>
 #include <esp_log.h>
+#include <esp_system.h>
 
 #include "bsp_board.h"
+#include "bsp_bma423.h"
 #include "bsp_drv2605.h"
 #include "bsp_pmu.h"
 #include "calendar_utils.h"
@@ -176,6 +177,28 @@ const char* haptic_pattern_name(twatch::app::HapticPattern pattern) {
     default:
       return "none";
   }
+}
+
+const char* motion_irq_result_name(const twatch::bsp::Bma423IrqStatus& irq_status) {
+  if (irq_status.any_motion) {
+    return "any_motion";
+  }
+  if (irq_status.double_tap) {
+    return "double_tap";
+  }
+  if (irq_status.tilt) {
+    return "tilt";
+  }
+  if (irq_status.step_counter) {
+    return "step_counter";
+  }
+  if (irq_status.accel_data_ready) {
+    return "accel_data_ready";
+  }
+  if (irq_status.status_data_ready) {
+    return "status_data_ready";
+  }
+  return "none";
 }
 
 uint8_t haptic_pattern_effect_id(twatch::app::HapticPattern pattern) {
@@ -561,6 +584,41 @@ void SystemTask::refresh_rtc_time(const char* reason) {
            time_buffer);
 }
 
+void SystemTask::handle_motion_interrupt(uint32_t gpio_level, const char* reason) {
+  if (!bsp::bma423_is_ready()) {
+    ESP_LOGW(kLogTag,
+             "motion interrupt received while bma423 not ready: reason=%s level=%lu",
+             reason != nullptr ? reason : "none",
+             static_cast<unsigned long>(gpio_level));
+    return;
+  }
+
+  bsp::Bma423IrqStatus irq_status {};
+  const bool irq_ok = bsp::bma423_read_irq_status(&irq_status);
+  bsp::Bma423AccelSample accel {};
+  const bool accel_ok = bsp::bma423_read_accel(&accel);
+
+  ESP_LOGI(kLogTag,
+           "motion interrupt: reason=%s level=%lu irq_ok=%u irq_raw=0x%04x status=0x%02x result=%s data_ready=%u status_drdy=%u any_motion=%u tilt=%u double_tap=%u step=%u error=%u accel_ok=%u accel_mg=[%d %d %d]",
+           reason != nullptr ? reason : "none",
+           static_cast<unsigned long>(gpio_level),
+           static_cast<unsigned>(irq_ok),
+           static_cast<unsigned>(irq_ok ? irq_status.raw : 0U),
+           static_cast<unsigned>(irq_ok ? irq_status.status_raw : 0U),
+           irq_ok ? motion_irq_result_name(irq_status) : "none",
+           static_cast<unsigned>(irq_ok ? irq_status.accel_data_ready : 0U),
+           static_cast<unsigned>(irq_ok ? irq_status.status_data_ready : 0U),
+           static_cast<unsigned>(irq_ok ? irq_status.any_motion : 0U),
+           static_cast<unsigned>(irq_ok ? irq_status.tilt : 0U),
+           static_cast<unsigned>(irq_ok ? irq_status.double_tap : 0U),
+           static_cast<unsigned>(irq_ok ? irq_status.step_counter : 0U),
+           static_cast<unsigned>(irq_ok ? irq_status.error : 0U),
+           static_cast<unsigned>(accel_ok),
+           static_cast<int>(accel_ok ? accel.x_mg : 0),
+           static_cast<int>(accel_ok ? accel.y_mg : 0),
+           static_cast<int>(accel_ok ? accel.z_mg : 0));
+}
+
 void SystemTask::wake_to_watchface(const char* reason) {
   set_power_state(SystemPowerState::Waking, reason);
   foreground_screen_ = ForegroundScreen::Watchface;
@@ -842,8 +900,7 @@ void SystemTask::run() {
         break;
       }
       case SystemMessage::MotionInterruptDetected:
-        ESP_LOGI(kLogTag, "motion interrupt detected, level=%lu",
-                 static_cast<unsigned long>(event.value));
+        handle_motion_interrupt(event.value, "motion_interrupt");
         break;
       case SystemMessage::ButtonStateChanged:
       {

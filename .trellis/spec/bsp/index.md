@@ -18,6 +18,7 @@ Relevant docs in this layer:
 
 - [Directory Structure](./directory-structure.md)
 - [Driver Boundaries](./driver-boundaries.md)
+- [BMA423 Motion Driver](./motion-driver.md)
 - [DRV2605 Haptics Driver](./haptics-driver.md)
 - [Bus Gatekeeper](./bus-gatekeeper.md)
 - [ISR Routing](./isr-routing.md)

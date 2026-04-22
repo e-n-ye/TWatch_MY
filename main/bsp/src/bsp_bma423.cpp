@@ -49,10 +49,11 @@ constexpr uint8_t kStatusAccelDataReadyBit = 0x80U;
 constexpr uint8_t kInternalStatAsicInitialized = 0x01U;
 constexpr uint32_t kConfigUploadChunkSize = 32U;
 constexpr uint32_t kConfigApplyDelayUs = 150000U;
+// Feature IRQ validation needs a much higher sampling rate than the low-noise
+// data-ready debug path. Keep range at 4g and raise ODR to 200 Hz so the
+// feature engine can capture short double-tap transients reliably.
 constexpr uint8_t kAccelConfig200Hz4g = 0xA9U;
 constexpr uint8_t kAccelRange4g = 0x01U;
-constexpr uint8_t kInt1ActiveHighLevelPushPull = 0x0AU;
-constexpr uint8_t kInterruptNonLatchMode = 0x00U;
 constexpr uint8_t kAccelEnableMask = 0x04U;
 
 // T-Watch S3 boards ship a 0x13 sensor that TTGO drives with a 64-byte feature
@@ -81,29 +82,31 @@ constexpr uint8_t kTwatchS3FeatureRemapByte1 = 0x00U;
 constexpr uint16_t kStepCounterStatusMask = BMA423_STEP_CNTR_INT;
 constexpr uint16_t kActivityStatusMask = BMA423_ACTIVITY_INT;
 constexpr uint16_t kTiltStatusMask = BMA423_WRIST_WEAR_INT;
-constexpr uint16_t kWakeupStatusMask = BMA423_DOUBLE_TAP_INT;
+constexpr uint16_t kDoubleTapStatusMask = BMA423_DOUBLE_TAP_INT;
 constexpr uint16_t kAnyMotionStatusMask =
     static_cast<uint16_t>(BMA423_ANY_MOT_INT | BMA423_NO_MOT_INT);
 constexpr uint16_t kFeatureErrorStatusMask = BMA423_ERROR_INT;
 constexpr uint16_t kStepCounterFeatureMapMask = BMA423_STEP_CNTR_INT;
 constexpr uint16_t kActivityFeatureMapMask = BMA423_ACTIVITY_INT;
 constexpr uint16_t kTiltFeatureMapMask = BMA423_WRIST_WEAR_INT;
-constexpr uint16_t kWakeupFeatureMapMask = BMA423_DOUBLE_TAP_INT;
+constexpr uint16_t kDoubleTapFeatureMapMask = BMA423_DOUBLE_TAP_INT;
 constexpr uint16_t kAnyMotionFeatureMapMask = BMA423_ANY_MOT_INT;
+constexpr uint16_t kAccelDataReadyFeatureMapMask =
+    static_cast<uint16_t>(BMA4_ACCEL_DATA_RDY_INT);
 constexpr uint16_t kValidationFeatureMapMask =
     static_cast<uint16_t>(kStepCounterFeatureMapMask | kActivityFeatureMapMask |
-                          kTiltFeatureMapMask | kWakeupFeatureMapMask |
+                          kTiltFeatureMapMask | kDoubleTapFeatureMapMask |
                           kAnyMotionFeatureMapMask);
 constexpr uint8_t kTtgoFeatureStepCounter = 0x01U;
 constexpr uint8_t kTtgoFeatureAnyMotion = 0x02U;
 constexpr uint8_t kTtgoFeatureNoMotion = 0x04U;
 constexpr uint8_t kTtgoFeatureActivity = 0x08U;
 constexpr uint8_t kTtgoFeatureTilt = 0x10U;
-constexpr uint8_t kTtgoFeatureWakeup = 0x20U;
+constexpr uint8_t kTtgoFeatureDoubleTap = 0x20U;
 constexpr uint8_t kTtgoValidationFeatureMask =
     static_cast<uint8_t>(kTtgoFeatureStepCounter | kTtgoFeatureAnyMotion |
                          kTtgoFeatureNoMotion | kTtgoFeatureActivity |
-                         kTtgoFeatureTilt | kTtgoFeatureWakeup);
+                         kTtgoFeatureTilt | kTtgoFeatureDoubleTap);
 
 constexpr uint32_t kRange4gScaleMg = 4000U;
 constexpr uint32_t kFullScaleRaw = 32768U;
@@ -135,7 +138,9 @@ constexpr AxisRemap kTwatchS3Remap {
 };
 
 bool g_ready = false;
+bool g_accel_data_ready_interrupt_enabled = false;
 bool g_any_motion_interrupt_enabled = false;
+bool g_double_tap_interrupt_enabled = false;
 bool g_step_counter_interrupt_enabled = false;
 uint8_t g_chip_id = 0U;
 twatch::bsp::Bma423AnyMotionConfig g_any_motion_config = kDefaultAnyMotionConfig;
@@ -217,6 +222,25 @@ bool read_irq_status_raw(uint16_t* raw_status) {
 
   *raw_status = static_cast<uint16_t>(data[0]) | static_cast<uint16_t>(data[1] << 8U);
   return true;
+}
+
+void populate_irq_status(uint16_t raw_status,
+                         uint8_t status_raw,
+                         twatch::bsp::Bma423IrqStatus* status) {
+  if (status == nullptr) {
+    return;
+  }
+
+  status->raw = raw_status;
+  status->status_raw = status_raw;
+  status->accel_data_ready =
+      (raw_status & static_cast<uint16_t>(BMA4_ACCEL_DATA_RDY_INT | BMA4_DATA_RDY_INT)) != 0U;
+  status->status_data_ready = (status_raw & kStatusAccelDataReadyBit) != 0U;
+  status->step_counter = (raw_status & kStepCounterStatusMask) != 0U;
+  status->any_motion = (raw_status & kAnyMotionStatusMask) != 0U;
+  status->tilt = (raw_status & kTiltStatusMask) != 0U;
+  status->double_tap = (raw_status & kDoubleTapStatusMask) != 0U;
+  status->error = (raw_status & kFeatureErrorStatusMask) != 0U;
 }
 
 bool read_feature_config_window(uint8_t* data, size_t size) {
@@ -378,13 +402,22 @@ bool enable_accel_ttgo_style() {
 }
 
 bool configure_interrupt_pin_ttgo_style() {
-  if (!write_registers(kRegInt1IoCtrl, &kInt1ActiveHighLevelPushPull, 1U)) {
-    ESP_LOGW(kLogTag, "failed to configure int1 io control");
+  const bma4_int_pin_config int1_config {
+      .edge_ctrl = BMA4_EDGE_TRIGGER,
+      .lvl = BMA4_ACTIVE_HIGH,
+      .od = BMA4_PUSH_PULL,
+      .output_en = BMA4_OUTPUT_ENABLE,
+      .input_en = BMA4_INPUT_DISABLE,
+  };
+  const int8_t pin_rslt = bma4_set_int_pin_config(&int1_config, BMA4_INTR1_MAP, &g_device);
+  if (pin_rslt != BMA4_OK) {
+    log_driver_error("set_int1_pin_config", pin_rslt);
     return false;
   }
 
-  if (!write_registers(kRegInterruptLatch, &kInterruptNonLatchMode, 1U)) {
-    ESP_LOGW(kLogTag, "failed to configure interrupt latch mode");
+  const int8_t latch_rslt = bma4_set_interrupt_mode(BMA4_LATCH_MODE, &g_device);
+  if (latch_rslt != BMA4_OK) {
+    log_driver_error("set_interrupt_mode_latch", latch_rslt);
     return false;
   }
 
@@ -585,7 +618,7 @@ bool ttgo_set_feature_mask_enabled(uint8_t feature_mask, bool enabled) {
         (enabled ? kWristWearEnableMask : 0U));
   }
 
-  if ((feature_mask & kTtgoFeatureWakeup) != 0U) {
+  if ((feature_mask & kTtgoFeatureDoubleTap) != 0U) {
     feature_bytes[kDoubleTapFeatureOffset] = static_cast<uint8_t>(
         (feature_bytes[kDoubleTapFeatureOffset] & ~kDoubleTapEnableMask) |
         (enabled ? kDoubleTapEnableMask : 0U));
@@ -710,6 +743,15 @@ void log_validation_feature_debug(const char* reason) {
 }
 
 bool set_any_motion_interrupt_enabled_impl(bool enabled) {
+  twatch::bsp::Bma423AnyMotionConfig applied = g_any_motion_config;
+  if (!enabled) {
+    applied.axes_en = BMA423_DIS_ALL_AXIS;
+  }
+
+  if (!apply_any_motion_config(applied)) {
+    return false;
+  }
+
   if (!ttgo_set_feature_mask_enabled(kTtgoFeatureAnyMotion, enabled)) {
     return false;
   }
@@ -724,6 +766,34 @@ bool set_any_motion_interrupt_enabled_impl(bool enabled) {
   }
 
   g_any_motion_interrupt_enabled = enabled;
+  return true;
+}
+
+bool set_accel_data_ready_interrupt_enabled_impl(bool enabled) {
+  if (!map_interrupt_ttgo_style(kAccelDataReadyFeatureMapMask, enabled)) {
+    ESP_LOGW(kLogTag,
+             "failed to %s accel-data-ready irq map",
+             enabled ? "enable" : "disable");
+    return false;
+  }
+
+  g_accel_data_ready_interrupt_enabled = enabled;
+  return true;
+}
+
+bool set_double_tap_interrupt_enabled_impl(bool enabled) {
+  if (!ttgo_set_feature_mask_enabled(kTtgoFeatureDoubleTap, enabled)) {
+    return false;
+  }
+
+  if (!map_interrupt_ttgo_style(kDoubleTapFeatureMapMask, enabled)) {
+    ESP_LOGW(kLogTag,
+             "failed to %s double-tap irq map",
+             enabled ? "enable" : "disable");
+    return false;
+  }
+
+  g_double_tap_interrupt_enabled = enabled;
   return true;
 }
 
@@ -761,7 +831,7 @@ void log_interrupt_debug(const char* reason) {
       gpio_get_level(static_cast<gpio_num_t>(twatch::bsp::board_config().bma423_int));
 
   ESP_LOGI(kLogTag,
-           "irq debug: reason=%s status_ok=%u status=0x%02x accel_rdy=%u int1_ok=%u int1=0x%02x latch_ok=%u latch=0x%02x map_ok=%u map=[0x%02x 0x%02x 0x%02x] internal_ok=%u internal=0x%02x irq_ok=%u irq=0x%04x step=%u any_motion=%u tilt=%u wakeup=%u pin=%d",
+           "irq debug: reason=%s status_ok=%u status=0x%02x accel_rdy=%u int1_ok=%u int1=0x%02x latch_ok=%u latch=0x%02x map_ok=%u map=[0x%02x 0x%02x 0x%02x] internal_ok=%u internal=0x%02x irq_ok=%u irq=0x%04x step=%u any_motion=%u tilt=%u double_tap=%u pin=%d",
            reason != nullptr ? reason : "none",
            static_cast<unsigned>(status_ok),
            static_cast<unsigned>(status),
@@ -781,7 +851,7 @@ void log_interrupt_debug(const char* reason) {
            static_cast<unsigned>((irq_status & kStepCounterStatusMask) != 0U),
            static_cast<unsigned>((irq_status & kAnyMotionStatusMask) != 0U),
            static_cast<unsigned>((irq_status & kTiltStatusMask) != 0U),
-           static_cast<unsigned>((irq_status & kWakeupStatusMask) != 0U),
+           static_cast<unsigned>((irq_status & kDoubleTapStatusMask) != 0U),
            pin_level);
 }
 
@@ -900,8 +970,6 @@ Bma423InitStatus bma423_init() {
     return Bma423InitStatus::NotFound;
   }
 
-  bma423_log_debug_dump("pre_config_blob");
-
   if (!configure_feature_engine_ttgo_style()) {
     ESP_LOGE(kLogTag, "failed to upload TTGO feature-engine blob");
     return Bma423InitStatus::TransportError;
@@ -931,12 +999,9 @@ Bma423InitStatus bma423_init() {
   g_chip_id = g_device.chip_id;
   g_ready = true;
   ESP_LOGI(kLogTag,
-           "bma ready: chip=0x%02x irq=%d odr=200hz range=4g int1=active_high level_triggered remap=bottom_top_right feature_layout=ttgo_0x13 step_irq=direct_feature_page",
+           "bma ready: chip=0x%02x irq=%d odr=200hz range=4g int1=active_high edge_triggered remap=bottom_top_right feature_layout=ttgo_0x13 step_irq=direct_feature_page",
            static_cast<unsigned>(g_chip_id),
            board_config().bma423_int);
-  log_interrupt_debug("init_complete");
-  log_validation_feature_debug("init_complete");
-  bma423_log_debug_dump("init_complete");
   return Bma423InitStatus::Ok;
 }
 
@@ -974,6 +1039,13 @@ bool bma423_set_any_motion_interrupt_enabled(bool enabled) {
   }
 
   if (enabled) {
+    if (!set_accel_data_ready_interrupt_enabled_impl(false) ||
+        !set_double_tap_interrupt_enabled_impl(false) ||
+        !set_step_counter_interrupt_enabled_impl(false)) {
+      ESP_LOGW(kLogTag, "failed to disable other motion sources before any-motion validation");
+      return false;
+    }
+
     uint8_t status = 0U;
     uint16_t stale_irq_status = 0U;
     const bool status_ok = read_status_raw(&status);
@@ -998,6 +1070,88 @@ bool bma423_set_any_motion_interrupt_enabled(bool enabled) {
   ESP_LOGI(kLogTag,
            "motion validation interrupt %s on int1",
            g_any_motion_interrupt_enabled ? "enabled" : "disabled");
+  return true;
+}
+
+bool bma423_set_accel_data_ready_interrupt_enabled(bool enabled) {
+  if (!g_ready) {
+    return false;
+  }
+
+  if (enabled) {
+    uint8_t status = 0U;
+    uint16_t stale_irq_status = 0U;
+    const bool status_ok = read_status_raw(&status);
+    const bool irq_ok = read_irq_status_raw(&stale_irq_status);
+    if (status_ok || irq_ok) {
+      ESP_LOGI(kLogTag,
+               "cleared stale accel-data-ready state before debug: status_ok=%u status=0x%02x irq_ok=%u raw=0x%04x",
+               static_cast<unsigned>(status_ok),
+               static_cast<unsigned>(status),
+               static_cast<unsigned>(irq_ok),
+               static_cast<unsigned>(stale_irq_status));
+    }
+
+    if (!set_any_motion_interrupt_enabled_impl(false) ||
+        !set_double_tap_interrupt_enabled_impl(false) ||
+        !set_step_counter_interrupt_enabled_impl(false)) {
+      ESP_LOGW(kLogTag, "failed to disable feature interrupts before accel-data-ready debug");
+      return false;
+    }
+  }
+
+  if (!set_accel_data_ready_interrupt_enabled_impl(enabled)) {
+    ESP_LOGW(kLogTag,
+             "failed to %s accel-data-ready debug interrupt",
+             enabled ? "enable" : "disable");
+    return false;
+  }
+
+  log_interrupt_debug(enabled ? "enable_accel_data_ready_irq" : "disable_accel_data_ready_irq");
+  log_validation_feature_debug(enabled ? "enable_accel_data_ready_irq" : "disable_accel_data_ready_irq");
+  bma423_log_debug_dump(enabled ? "enable_accel_data_ready_irq" : "disable_accel_data_ready_irq");
+  ESP_LOGI(kLogTag,
+           "accel-data-ready debug interrupt %s on int1",
+           g_accel_data_ready_interrupt_enabled ? "enabled" : "disabled");
+  return true;
+}
+
+bool bma423_set_double_tap_interrupt_enabled(bool enabled) {
+  if (!g_ready) {
+    return false;
+  }
+
+  if (enabled) {
+    if (!set_accel_data_ready_interrupt_enabled_impl(false) ||
+        !set_any_motion_interrupt_enabled_impl(false) ||
+        !set_step_counter_interrupt_enabled_impl(false)) {
+      ESP_LOGW(kLogTag, "failed to disable other motion sources before double-tap validation");
+      return false;
+    }
+
+    uint16_t stale_irq_status = 0U;
+    const bool irq_ok = read_irq_status_raw(&stale_irq_status);
+    if (irq_ok) {
+      ESP_LOGI(kLogTag,
+               "cleared stale double-tap state before validation: irq_ok=%u raw=0x%04x",
+               static_cast<unsigned>(irq_ok),
+               static_cast<unsigned>(stale_irq_status));
+    }
+  }
+
+  if (!set_double_tap_interrupt_enabled_impl(enabled)) {
+    ESP_LOGW(kLogTag,
+             "failed to %s double-tap validation interrupt",
+             enabled ? "enable" : "disable");
+    return false;
+  }
+
+  log_interrupt_debug(enabled ? "enable_double_tap_irq" : "disable_double_tap_irq");
+  log_validation_feature_debug(enabled ? "enable_double_tap_irq" : "disable_double_tap_irq");
+  bma423_log_debug_dump(enabled ? "enable_double_tap_irq" : "disable_double_tap_irq");
+  ESP_LOGI(kLogTag,
+           "double-tap validation interrupt %s on int1",
+           g_double_tap_interrupt_enabled ? "enabled" : "disabled");
   return true;
 }
 
@@ -1038,24 +1192,19 @@ bool bma423_read_irq_status(Bma423IrqStatus* status) {
     return false;
   }
 
-  if (!read_irq_status_raw(&status->raw)) {
+  uint16_t raw_status = 0U;
+  if (!read_irq_status_raw(&raw_status)) {
     ESP_LOGW(kLogTag, "failed to read irq status");
     return false;
   }
 
-  if (!read_status_raw(&status->status_raw)) {
+  uint8_t status_raw = 0U;
+  if (!read_status_raw(&status_raw)) {
     ESP_LOGW(kLogTag, "failed to read bma423 status register");
     return false;
   }
 
-  status->accel_data_ready = (status->raw & BMA4_ACCEL_DATA_RDY_INT) != 0U ||
-                             (status->raw & BMA4_DATA_RDY_INT) != 0U;
-  status->status_data_ready = (status->status_raw & kStatusAccelDataReadyBit) != 0U;
-  status->step_counter = (status->raw & kStepCounterStatusMask) != 0U;
-  status->any_motion = (status->raw & kAnyMotionStatusMask) != 0U;
-  status->tilt = (status->raw & kTiltStatusMask) != 0U;
-  status->wakeup = (status->raw & kWakeupStatusMask) != 0U;
-  status->error = (status->raw & kFeatureErrorStatusMask) != 0U;
+  populate_irq_status(raw_status, status_raw, status);
   return true;
 }
 

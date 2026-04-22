@@ -468,3 +468,118 @@ bsp::drv2605_play_effect(24);
 actions_.post_haptic_request(twatch::app::HapticPattern::TouchClick);
 actions_.post_ui_action(twatch::app::UiAction::OpenSettings);
 ```
+
+## Scenario: Motion Sensor IRQ Bridge
+
+### 1. Scope / Trigger
+
+- Trigger: optional BMA423 motion IRQ routing for diagnostics or future motion work
+- Scope: `ISR -> SystemTask -> bsp_bma423` path for motion-sensor facts
+
+### 2. Signatures
+
+System-side message:
+
+```cpp
+enum class SystemMessage : uint8_t {
+  MotionInterruptDetected,
+};
+
+struct SystemEvent {
+  SystemMessage id;
+  uint32_t tick;
+  uint32_t value;
+};
+```
+
+BSP facts consumed by `SystemTask`:
+
+```cpp
+struct Bma423IrqStatus {
+  uint16_t raw;
+  uint8_t status_raw;
+  bool accel_data_ready;
+  bool status_data_ready;
+  bool any_motion;
+  bool tilt;
+  bool double_tap;
+  bool error;
+};
+
+struct Bma423AccelSample {
+  int16_t x_mg;
+  int16_t y_mg;
+  int16_t z_mg;
+};
+
+bool bma423_set_accel_data_ready_interrupt_enabled(bool enabled);
+bool bma423_set_double_tap_interrupt_enabled(bool enabled);
+bool bma423_read_irq_status(Bma423IrqStatus* status);
+bool bma423_read_accel(Bma423AccelSample* sample);
+```
+
+### 3. Contracts
+
+- producer for `MotionInterruptDetected`: centralized ISR bridge in `app_system`
+- consumer for `MotionInterruptDetected`: `SystemTask`
+- `MotionInterruptDetected.value` carries the raw motion GPIO level only
+- ISR path must not read BMA423 registers directly
+- `SystemTask` may log raw BMA IRQ facts and accel samples in task context
+- BSP facts such as `double_tap`, `any_motion`, `tilt`, `accel_data_ready`, `error`, and accel mg remain hardware facts; they must not be renamed to product semantics at this boundary
+- the current proven-good hardware path on the investigated board is raw accel sampling plus `accel_data_ready`
+- any-motion, double-tap, and pedometer remain unresolved diagnostic paths on the current board and must not be treated as product-ready
+- boot must not auto-arm unresolved feature-engine motion sources as if they were settled product behavior
+
+### 4. Validation & Error Matrix
+
+| Event / Step | Producer | Consumer | Required Meaning | Wrong Meaning |
+|-------|----------|----------|------------------|---------------|
+| `MotionInterruptDetected` | ISR/app bridge | `SystemTask` | raw motion-sensor IRQ fact | "user raised wrist" |
+| `bma423_set_accel_data_ready_interrupt_enabled(true)` | app-owned diagnostic flow | `bsp_bma423` | arm a proven hardware interrupt source | pretend this is product motion UX |
+| `bma423_read_irq_status()` | `SystemTask` | `bsp_bma423` | read raw BMA423 IRQ status | infer UI action without inspecting facts |
+| unresolved feature helper APIs | app-owned diagnostic flow | `bsp_bma423` | temporary hardware experiment only | assumed product-ready motion detection |
+
+### 5. Good/Base/Bad Cases
+
+#### Good
+
+- motion IRQ enters the app as one compact fact
+- `SystemTask` keeps interpretation in task context and BSP stays semantic-free
+
+#### Base
+
+- current baseline keeps the IRQ bridge and BMA facts available without claiming a finished motion UX
+
+#### Bad
+
+- ISR code reading BMA423 over I2C
+- app display code depending on raw BMA423 registers
+- treating unresolved feature-engine paths as solved on this board
+
+### 6. Tests Required
+
+- boot log must show `bsp_bma423: bma ready: ... irq=14 ... odr=200hz`
+- if `accel_data_ready` is deliberately enabled, motion IRQ handling must log raw IRQ status plus accel sample in mg
+- boot must not auto-arm unresolved motion-feature validation flows
+- PMU, RTC, touch, and display flows must remain functional after BMA423 bring-up
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+```cpp
+// ISR or display code bypasses SystemTask ownership
+bsp::bma423_read_accel(&sample);
+foreground_screen_ = ForegroundScreen::Watchface;
+```
+
+#### Correct
+
+```cpp
+const SystemEvent event {
+    SystemMessage::MotionInterruptDetected,
+    fact.tick,
+    fact.level,
+};
+system_task().post_from_isr(event, higher_priority_task_woken);
+```

@@ -7,6 +7,7 @@
 #include "app_events.h"
 #include "app_system_task.h"
 #include "bsp_board.h"
+#include "bsp_bma423.h"
 #include "bsp_bus_i2c.h"
 #include "bsp_drv2605.h"
 #include "bsp_isr.h"
@@ -92,6 +93,11 @@ void app_system_start() {
   const auto rtc_status = bsp::rtc_init();
   if (rtc_status != bsp::RtcInitStatus::Ok) {
     ESP_LOGE(kLogTag, "rtc init failed: status=%u", static_cast<unsigned>(rtc_status));
+  }
+
+  const auto bma423_status = bsp::bma423_init();
+  if (bma423_status != bsp::Bma423InitStatus::Ok) {
+    ESP_LOGE(kLogTag, "bma423 init failed: status=%u", static_cast<unsigned>(bma423_status));
   }
 
   if (!bsp::touch_init()) {

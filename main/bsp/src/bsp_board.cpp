@@ -34,19 +34,26 @@ constexpr twatch::bsp::BoardConfig kBoardConfig {
 };
 
 void configure_interrupt_inputs() {
-  const uint64_t irq_mask =
+  const uint64_t active_low_irq_mask =
       (1ULL << kBoardConfig.touch_int) |
       (1ULL << kBoardConfig.rtc_int) |
-      (1ULL << kBoardConfig.pmu_int) |
-      (1ULL << kBoardConfig.bma423_int);
+      (1ULL << kBoardConfig.pmu_int);
 
-  gpio_config_t irq_config {};
-  irq_config.pin_bit_mask = irq_mask;
-  irq_config.mode = GPIO_MODE_INPUT;
-  irq_config.pull_up_en = GPIO_PULLUP_ENABLE;
-  irq_config.pull_down_en = GPIO_PULLDOWN_DISABLE;
-  irq_config.intr_type = GPIO_INTR_DISABLE;
-  gpio_config(&irq_config);
+  gpio_config_t active_low_irq_config {};
+  active_low_irq_config.pin_bit_mask = active_low_irq_mask;
+  active_low_irq_config.mode = GPIO_MODE_INPUT;
+  active_low_irq_config.pull_up_en = GPIO_PULLUP_ENABLE;
+  active_low_irq_config.pull_down_en = GPIO_PULLDOWN_DISABLE;
+  active_low_irq_config.intr_type = GPIO_INTR_DISABLE;
+  gpio_config(&active_low_irq_config);
+
+  gpio_config_t motion_irq_config {};
+  motion_irq_config.pin_bit_mask = (1ULL << kBoardConfig.bma423_int);
+  motion_irq_config.mode = GPIO_MODE_INPUT;
+  motion_irq_config.pull_up_en = GPIO_PULLUP_DISABLE;
+  motion_irq_config.pull_down_en = GPIO_PULLDOWN_ENABLE;
+  motion_irq_config.intr_type = GPIO_INTR_DISABLE;
+  gpio_config(&motion_irq_config);
 }
 
 void configure_output_defaults() {

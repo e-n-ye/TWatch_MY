@@ -13,6 +13,7 @@ constexpr char kLogTag[] = "bsp_isr";
 struct InterruptRoute {
   gpio_num_t pin;
   twatch::bsp::InterruptSource source;
+  gpio_int_type_t trigger;
   const char* name;
 };
 
@@ -20,10 +21,10 @@ bool g_isr_service_installed = false;
 twatch::bsp::InterruptFactSink g_fact_sink = nullptr;
 void* g_fact_sink_context = nullptr;
 InterruptRoute g_routes[] = {
-    {GPIO_NUM_NC, twatch::bsp::InterruptSource::Touch, "touch"},
-    {GPIO_NUM_NC, twatch::bsp::InterruptSource::Rtc, "rtc"},
-    {GPIO_NUM_NC, twatch::bsp::InterruptSource::Pmu, "pmu"},
-    {GPIO_NUM_NC, twatch::bsp::InterruptSource::Motion, "motion"},
+    {GPIO_NUM_NC, twatch::bsp::InterruptSource::Touch, GPIO_INTR_NEGEDGE, "touch"},
+    {GPIO_NUM_NC, twatch::bsp::InterruptSource::Rtc, GPIO_INTR_NEGEDGE, "rtc"},
+    {GPIO_NUM_NC, twatch::bsp::InterruptSource::Pmu, GPIO_INTR_NEGEDGE, "pmu"},
+    {GPIO_NUM_NC, twatch::bsp::InterruptSource::Motion, GPIO_INTR_POSEDGE, "motion"},
 };
 
 void gpio_interrupt_handler(void* arg) {
@@ -46,7 +47,7 @@ void gpio_interrupt_handler(void* arg) {
 }
 
 void configure_route(const InterruptRoute& route) {
-  const esp_err_t intr_result = gpio_set_intr_type(route.pin, GPIO_INTR_NEGEDGE);
+  const esp_err_t intr_result = gpio_set_intr_type(route.pin, route.trigger);
   if (intr_result != ESP_OK) {
     ESP_LOGE(kLogTag, "failed to set interrupt type for %s: %s",
              route.name,
@@ -99,7 +100,7 @@ void isr_init() {
   }
 
   ESP_LOGI(kLogTag,
-           "centralized isr routing ready: touch=%d rtc=%d pmu=%d motion=%d",
+           "centralized isr routing ready: touch=%d(negedge) rtc=%d(negedge) pmu=%d(negedge) motion=%d(posedge)",
            static_cast<int>(board_config().touch_int),
            static_cast<int>(board_config().rtc_int),
            static_cast<int>(board_config().pmu_int),
