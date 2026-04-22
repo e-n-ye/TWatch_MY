@@ -375,3 +375,53 @@ Completed the DRV2605 haptics BSP MVP and refined it into semantic UI haptics wi
 ### Next Steps
 
 - None - task complete
+
+
+## Session 7: BMA423阶段收尾与硬件结论固化
+
+**Date**: 2026-04-22
+**Task**: BMA423阶段收尾与硬件结论固化
+**Branch**: `master`
+
+### Summary
+
+(Add summary)
+
+### Main Changes
+
+| Area | Summary |
+|------|---------|
+| BMA423 baseline | Kept `bsp_bma423` init, raw IRQ read, accel read, and motion IRQ bridge as the reusable baseline. |
+| Cleanup | Removed temporary motion-validation UI/debug plumbing: persistent `MOT:` badge, debug toast, boot auto-arm flow, periodic motion poll, and ISR debug counters. |
+| Hardware conclusion | Captured that this board/chip path proves raw accel plus `accel_data_ready`, while `any-motion`, `double-tap`, and pedometer remain unresolved on current hardware. |
+| Planning handoff | Prepared the repo to pivot toward ESP32-side software motion/step algorithms instead of depending on BMA feature-engine outputs. |
+
+**Updated Files**
+- `.trellis/spec/app/message-event-contracts.md`
+- `.trellis/spec/bsp/motion-driver.md`
+- `main/app/src/app_system.cpp`
+- `main/app/src/app_system_task.cpp`
+- `main/bsp/src/bsp_bma423.cpp`
+
+**Notes**
+- Did not archive `04-21-04-21-bma423-motion-bsp-mvp` because the original double-tap validation acceptance criteria are still unresolved on hardware.
+- Human commit recorded the cleanup checkpoint and regrouping boundary.
+
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `a5fc382` | (see git log) |
+
+### Testing
+
+- [OK] (Add test results)
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- None - task complete
